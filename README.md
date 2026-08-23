@@ -15,6 +15,8 @@
   </a>
 </p>
 
+**License: [MIT](LICENSE)**
+
 </div>
 
 ## Sobre o projeto

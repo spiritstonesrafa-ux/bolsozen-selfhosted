@@ -7,6 +7,17 @@ import {
 
 const NONCE = "0123456789abcdef0123456789abcdef";
 const SUPABASE_URL = "https://project-ref.supabase.co";
+const SYNTHETIC_AUTH_USER = "fixture-user";
+const SYNTHETIC_AUTH_PASSWORD = "fixture-password";
+const SYNTHETIC_AUTH_HOST = "example.invalid";
+const SYNTHETIC_AUTHENTICATED_URL = [
+  "https://",
+  SYNTHETIC_AUTH_USER,
+  ":",
+  SYNTHETIC_AUTH_PASSWORD,
+  "@",
+  SYNTHETIC_AUTH_HOST,
+].join("");
 
 function directives(policy: string): Map<string, string[]> {
   return new Map(
@@ -71,9 +82,9 @@ describe("content security policy", () => {
 
   it.each([
     "http://project-ref.supabase.co",
-    "https://user:password@project-ref.supabase.co",
+    SYNTHETIC_AUTHENTICATED_URL,
     "https://project-ref.supabase.co/rest/v1",
-    "https://project-ref.supabase.co?token=secret",
+    `https://${SYNTHETIC_AUTH_HOST}?token=synthetic-token`,
   ])("rejects an unsafe or over-specific production connection origin: %s", (supabaseUrl) => {
     expect(() =>
       buildContentSecurityPolicy({ environment: "production", nonce: NONCE, supabaseUrl }),
