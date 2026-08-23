@@ -1,0 +1,723 @@
+import { z } from "zod";
+import type { AuthedClient } from "@/lib/finance.server";
+
+import {
+  civilDateWithDay,
+  getLocalDateString,
+  localMonthRange,
+  shiftCivilDate,
+  shiftCivilDateByMonths,
+} from "@/lib/local-date";
+import {
+  financialCategorySchema,
+  financialDateSchema,
+  positiveAmountSchema,
+} from "@/lib/financial-validation";
+import {
+  paymentSelectionSchema,
+  validatePaymentSelection,
+  type PaymentMethod,
+  type PaymentSelection,
+} from "@/lib/payment-methods";
+import { assertActiveOwnedCreditCard } from "@/lib/credit-cards.server";
+import { resolveBillingSnapshot } from "@/lib/billing-snapshot.server";
+import { assertPostCutoverCashMovement } from "@/lib/cash-balance.server";
+
+/**
+ * Compromissos Financeiros — arquitetura unificada para:
+ *  - parcelamentos (installment): número finito de cobranças
+ *  - recorrências (recurring): cobranças periódicas sem fim obrigatório
+ *
+ * Escalável: novos tipos (seguro, IPVA, aluguel, financiamento, lembrete sem
+ * valor) só precisam de uma nova frequência ou de um novo commitment_type,
+ * sem reescrever a lógica de vencimento, geração e lembretes.
+ */
+
+export const FREQUENCIES = ["weekly", "monthly", "quarterly", "yearly"] as const;
+export type Frequency = (typeof FREQUENCIES)[number];
+
+export const commitmentInputSchema = z
+  .object({
+    tipo: z.enum(["installment", "recurring"]).default("recurring"),
+    descricao: z.string().trim().min(1),
+    categoria: financialCategorySchema.default("Outros"),
+    valor: positiveAmountSchema,
+    natureza: z.enum(["expense", "income"]).default("expense"),
+    frequencia: z.enum(FREQUENCIES).optional(),
+    dia_vencimento: z.number().int().min(1).max(31).optional(),
+    primeira_cobranca: financialDateSchema,
+    proxima_cobranca: financialDateSchema,
+    total_parcelas: z.number().int().min(2).optional(),
+    parcela_atual: z.number().int().positive().optional(),
+    valor_total: positiveAmountSchema.optional(),
+    gerar_automaticamente: z.boolean().optional(),
+    payment_method: z.enum(["pix", "cash", "debit_card", "credit_card"]).nullable().optional(),
+    card_id: z.string().uuid().nullable().optional(),
+  })
+  .superRefine((input, ctx) => {
+    if (input.payment_method === "credit_card" && !input.card_id) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["card_id"],
+        message: "Crédito precisa de um cartão.",
+      });
+    }
+    if (input.card_id && input.payment_method !== "credit_card") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["card_id"],
+        message: "Cartão só pode ser usado no crédito.",
+      });
+    }
+    if (input.tipo !== "installment") return;
+    if (input.total_parcelas === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["total_parcelas"],
+        message: "Parcelamentos precisam informar pelo menos 2 parcelas.",
+      });
+    }
+    if (
+      input.parcela_atual !== undefined &&
+      input.total_parcelas !== undefined &&
+      input.parcela_atual > input.total_parcelas
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["parcela_atual"],
+        message: "A parcela atual nao pode ser maior que o total.",
+      });
+    }
+  });
+export type CommitmentInput = z.infer<typeof commitmentInputSchema>;
+
+/** Backend-only extension point; the AI tool schema remains unchanged in 23B2. */
+export const commitmentPaymentSchema = paymentSelectionSchema;
+export function validateCommitmentPayment(input: PaymentSelection): PaymentSelection {
+  return validatePaymentSelection(input);
+}
+
+export type CommitmentRow = {
+  id: string;
+  commitment_type: string;
+  transaction_kind: string;
+  description: string;
+  category: string;
+  amount: number | string;
+  frequency: string | null;
+  due_day: number | null;
+  installment_total: number | null;
+  installment_current: number | null;
+  installment_total_amount: number | string | null;
+  first_charge_at: string | null;
+  next_charge_at: string | null;
+  last_charge_at: string | null;
+  active: boolean;
+  auto_generate: boolean;
+  payment_method: PaymentMethod | null;
+  card_id: string | null;
+};
+
+const SELECT =
+  "id, commitment_type, transaction_kind, description, category, amount, frequency, due_day, installment_total, installment_current, installment_total_amount, first_charge_at, next_charge_at, last_charge_at, active, auto_generate, payment_method, card_id";
+
+/* ------------------------------------------------------------------ datas */
+
+/** Avança uma data conforme a frequência do compromisso. */
+export function advanceDate(iso: string, frequency: Frequency, dueDay?: number | null): string {
+  if (frequency === "weekly") return shiftCivilDate(iso, 7);
+  const step = frequency === "monthly" ? 1 : frequency === "quarterly" ? 3 : 12;
+  const day = dueDay ?? Number(iso.slice(8, 10));
+  return shiftCivilDateByMonths(iso, step, day);
+}
+
+/** Primeira data futura (ou hoje) para um dia de vencimento mensal. */
+export function nextDueFromDay(dueDay: number, frequency: Frequency = "monthly"): string {
+  const now = getLocalDateString();
+  if (frequency === "weekly") return now;
+  const thisPeriod = civilDateWithDay(now, dueDay);
+  if (thisPeriod >= now) return thisPeriod;
+  return advanceDate(thisPeriod, frequency, dueDay);
+}
+
+/** Chave única do período cobrado — impede cobrança duplicada. */
+export function periodKeyFor(row: CommitmentRow, chargeISO: string): string {
+  if (row.commitment_type === "installment") {
+    return `p${row.installment_current ?? 1}`;
+  }
+  const frequency = (row.frequency ?? "monthly") as Frequency;
+  if (frequency === "weekly") return chargeISO;
+  if (frequency === "yearly") return chargeISO.slice(0, 4);
+  return chargeISO.slice(0, 7);
+}
+
+export function frequencyLabel(row: CommitmentRow): string {
+  if (row.commitment_type === "installment") {
+    return `${row.installment_current ?? 1}/${row.installment_total ?? "?"}`;
+  }
+  if (row.due_day) return `Dia ${row.due_day}`;
+  switch (row.frequency) {
+    case "weekly":
+      return "Semanal";
+    case "quarterly":
+      return "Trimestral";
+    case "yearly":
+      return "Anual";
+    default:
+      return "Mensal";
+  }
+}
+
+export function monthlyEquivalent(row: CommitmentRow): number {
+  const amount = Number(row.amount);
+  switch (row.commitment_type === "installment" ? "monthly" : (row.frequency ?? "monthly")) {
+    case "weekly":
+      return amount * 4.33;
+    case "quarterly":
+      return amount / 3;
+    case "yearly":
+      return amount / 12;
+    default:
+      return amount;
+  }
+}
+
+export function yearlyEquivalent(row: CommitmentRow): number {
+  return monthlyEquivalent(row) * 12;
+}
+
+/* --------------------------------------------------------------- consultas */
+
+export async function listCommitments(
+  supabase: AuthedClient,
+  options: { term?: string | undefined; onlyActive?: boolean } = {},
+): Promise<CommitmentRow[]> {
+  let query = supabase
+    .from("commitments")
+    .select(SELECT)
+    .order("next_charge_at", { ascending: true })
+    .limit(200);
+
+  if (options.onlyActive !== false) query = query.eq("active", true);
+
+  const term = (options.term ?? "").trim();
+  if (term) {
+    const like = `%${term}%`;
+    query = query.or(`description.ilike.${like},category.ilike.${like}`);
+  }
+
+  const { data } = await query;
+  return (data ?? []) as unknown as CommitmentRow[];
+}
+
+export function describeCommitment(row: CommitmentRow): string {
+  const base = `${row.description} — ${Number(row.amount).toFixed(2)} (${row.category}, ${frequencyLabel(row)})`;
+  const next = row.next_charge_at ? `, próxima ${row.next_charge_at}` : "";
+  const remaining =
+    row.commitment_type === "installment" && row.installment_total
+      ? `, faltam ${Math.max(0, row.installment_total - (row.installment_current ?? 1) + 1)} parcelas`
+      : "";
+  return `${base}${next}${remaining} [id ${row.id}]`;
+}
+
+export function serializeCommitment(row: CommitmentRow) {
+  const total = row.installment_total ?? 0;
+  const current = row.installment_current ?? 1;
+  const restantes = row.commitment_type === "installment" ? Math.max(0, total - current + 1) : null;
+  return {
+    id: row.id,
+    tipo: row.commitment_type === "installment" ? "parcelamento" : "recorrencia",
+    descricao: row.description,
+    categoria: row.category,
+    valor: Number(row.amount),
+    natureza: row.transaction_kind,
+    frequencia: row.frequency,
+    rotulo: frequencyLabel(row),
+    dia_vencimento: row.due_day,
+    primeira_cobranca: row.first_charge_at,
+    proxima_cobranca: row.next_charge_at,
+    ultima_cobranca: row.last_charge_at,
+    ativo: row.active,
+    gerar_automaticamente: row.auto_generate,
+    parcela_atual: row.commitment_type === "installment" ? current : null,
+    total_parcelas: row.commitment_type === "installment" ? total : null,
+    parcelas_restantes: restantes,
+    valor_restante: restantes !== null ? restantes * Number(row.amount) : null,
+    valor_total: row.installment_total_amount ? Number(row.installment_total_amount) : null,
+    termino_previsto:
+      row.commitment_type === "installment" && restantes && row.next_charge_at
+        ? projectEnd(row, restantes)
+        : null,
+    custo_mensal_equivalente: monthlyEquivalent(row),
+    custo_anual_equivalente: yearlyEquivalent(row),
+  };
+}
+
+function projectEnd(row: CommitmentRow, remaining: number): string | null {
+  if (!row.next_charge_at) return null;
+  let cursor = row.next_charge_at;
+  for (let i = 1; i < remaining; i += 1) {
+    cursor = advanceDate(cursor, "monthly", row.due_day);
+  }
+  return cursor;
+}
+
+/* ----------------------------------------------------------------- escrita */
+
+export async function createCommitment(
+  supabase: AuthedClient,
+  userId: string,
+  input: CommitmentInput,
+) {
+  const isInstallment = input.tipo === "installment";
+  const frequency: Frequency = isInstallment ? "monthly" : (input.frequencia ?? "monthly");
+  const dueDay =
+    input.dia_vencimento ??
+    (input.primeira_cobranca ? Number(input.primeira_cobranca.slice(8, 10)) : null);
+
+  const next =
+    input.proxima_cobranca ??
+    input.primeira_cobranca ??
+    (dueDay ? nextDueFromDay(dueDay, frequency) : getLocalDateString());
+
+  if (input.payment_method === "credit_card" && input.card_id) {
+    await assertActiveOwnedCreditCard(supabase, userId, input.card_id);
+  }
+
+  const { data, error } = await supabase
+    .from("commitments")
+    .insert({
+      user_id: userId,
+      commitment_type: input.tipo,
+      transaction_kind: input.natureza,
+      description: input.descricao,
+      category: input.categoria,
+      amount: input.valor,
+      frequency,
+      due_day: dueDay,
+      installment_total: isInstallment ? (input.total_parcelas ?? null) : null,
+      installment_current: isInstallment ? (input.parcela_atual ?? 1) : null,
+      installment_total_amount: input.valor_total ?? null,
+      first_charge_at: input.primeira_cobranca ?? next,
+      next_charge_at: next,
+      auto_generate: input.gerar_automaticamente ?? true,
+      payment_method: input.payment_method ?? null,
+      card_id: input.card_id ?? null,
+    } as never)
+    .select(SELECT)
+    .maybeSingle();
+
+  if (error) return { ok: false as const, erro: error.message };
+  return { ok: true as const, compromisso: serializeCommitment(data as unknown as CommitmentRow) };
+}
+
+/**
+ * Splits an installment purchase in cents. Intermediate installments use the
+ * normal rounded amount; the final installment absorbs the remainder so the
+ * materialized installments always add up to the original purchase total.
+ */
+export function installmentAmountFor(row: CommitmentRow, installmentNumber?: number): number {
+  if (row.commitment_type !== "installment" || !row.installment_total) return Number(row.amount);
+
+  const current = installmentNumber ?? row.installment_current ?? 1;
+  const totalCents = Math.round(
+    Number(row.installment_total_amount ?? Number(row.amount) * row.installment_total) * 100,
+  );
+  const regularCents = Math.round(totalCents / row.installment_total);
+  const cents =
+    current >= row.installment_total
+      ? totalCents - regularCents * (row.installment_total - 1)
+      : regularCents;
+  return cents / 100;
+}
+
+export type InstallmentPurchaseResult =
+  | {
+      ok: true;
+      duplicate: boolean;
+      compromissoId: string;
+      transacao_id?: string;
+      parcela_materializada: boolean;
+      parcela_atual: number;
+      total_parcelas: number;
+    }
+  | { ok: false; erro: string };
+
+/**
+ * Creates an installment commitment and, for purchases already due, charges
+ * the first period through the same idempotent write primitive used by Agenda.
+ * Only a commitment created by this invocation is compensated on failure.
+ */
+export async function createInstallmentPurchase(
+  supabase: AuthedClient,
+  userId: string,
+  input: CommitmentInput,
+): Promise<InstallmentPurchaseResult> {
+  if (input.tipo !== "installment" || !input.total_parcelas) {
+    return { ok: false, erro: "Compra parcelada inválida." };
+  }
+
+  const existing = await listCommitments(supabase, { term: input.descricao });
+  const duplicate = existing.find(
+    (row) =>
+      row.commitment_type === "installment" &&
+      row.description.trim().toLowerCase() === input.descricao.trim().toLowerCase() &&
+      row.installment_total === input.total_parcelas &&
+      Number(row.installment_total_amount ?? 0) === Number(input.valor_total ?? 0),
+  );
+  if (duplicate) {
+    return {
+      ok: true,
+      duplicate: true,
+      compromissoId: duplicate.id,
+      parcela_materializada: false,
+      parcela_atual: duplicate.installment_current ?? 1,
+      total_parcelas: duplicate.installment_total ?? input.total_parcelas,
+    };
+  }
+
+  const created = await createCommitment(supabase, userId, input);
+  if (!created.ok) return created;
+
+  const commitmentId = created.compromisso.id;
+  const { data: row, error: loadError } = await supabase
+    .from("commitments")
+    .select(SELECT)
+    .eq("id", commitmentId)
+    .maybeSingle();
+  if (loadError || !row) {
+    await supabase.from("commitments").delete().eq("id", commitmentId).eq("user_id", userId);
+    return {
+      ok: false,
+      erro: loadError?.message ?? "Não consegui carregar o parcelamento criado.",
+    };
+  }
+
+  const commitment = row as unknown as CommitmentRow;
+  const chargeDate = commitment.next_charge_at ?? getLocalDateString();
+  const shouldMaterialize = chargeDate <= getLocalDateString();
+  if (!shouldMaterialize) {
+    return {
+      ok: true,
+      duplicate: false,
+      compromissoId: commitmentId,
+      parcela_materializada: false,
+      parcela_atual: commitment.installment_current ?? 1,
+      total_parcelas: commitment.installment_total ?? input.total_parcelas,
+    };
+  }
+
+  const charged = await chargeCommitment(supabase, userId, commitment, chargeDate);
+  if (!charged.ok) {
+    const { error: cleanupError } = await supabase
+      .from("commitments")
+      .delete()
+      .eq("id", commitmentId)
+      .eq("user_id", userId);
+    if (cleanupError) {
+      return {
+        ok: false,
+        erro: `${charged.erro} A compensação do compromisso também falhou: ${cleanupError.message}`,
+      };
+    }
+    return { ok: false, erro: charged.erro };
+  }
+
+  return {
+    ok: true,
+    duplicate: false,
+    compromissoId: commitmentId,
+    ...(charged.transacao_id ? { transacao_id: charged.transacao_id } : {}),
+    parcela_materializada: !charged.duplicado,
+    parcela_atual: commitment.installment_current ?? 1,
+    total_parcelas: commitment.installment_total ?? input.total_parcelas,
+  };
+}
+
+export const commitmentPatchSchema = z.object({
+  descricao: z.string().trim().min(1).optional(),
+  categoria: financialCategorySchema.optional(),
+  valor: positiveAmountSchema.optional(),
+  frequencia: z.enum(FREQUENCIES).optional(),
+  dia_vencimento: z.number().int().min(1).max(31).optional(),
+  proxima_cobranca: financialDateSchema,
+  parcela_atual: z.number().int().positive().optional(),
+  total_parcelas: z.number().int().min(2).optional(),
+  gerar_automaticamente: z.boolean().optional(),
+  ativo: z.boolean().optional(),
+  payment_method: z.enum(["pix", "cash", "debit_card", "credit_card"]).nullable().optional(),
+  card_id: z.string().uuid().nullable().optional(),
+});
+
+export async function updateCommitment(
+  supabase: AuthedClient,
+  id: string,
+  patch: z.infer<typeof commitmentPatchSchema>,
+) {
+  const changes: Record<string, unknown> = {};
+  if (patch.payment_method !== undefined || patch.card_id !== undefined) {
+    const { data: current, error: currentError } = await supabase
+      .from("commitments")
+      .select("user_id, transaction_kind, payment_method, card_id")
+      .eq("id", id)
+      .maybeSingle();
+    if (currentError || !current) return { ok: false as const, erro: "Compromisso não encontrado" };
+    const currentPayment = current as unknown as {
+      user_id: string;
+      transaction_kind: "income" | "expense";
+      payment_method: PaymentMethod | null;
+      card_id: string | null;
+    };
+    const selection = validateCommitmentPayment({
+      kind: currentPayment.transaction_kind,
+      paymentMethod:
+        patch.payment_method !== undefined ? patch.payment_method : currentPayment.payment_method,
+      cardId:
+        patch.payment_method !== undefined && patch.payment_method !== "credit_card"
+          ? null
+          : patch.card_id !== undefined
+            ? patch.card_id
+            : currentPayment.card_id,
+    });
+    if (selection.paymentMethod === "credit_card" && selection.cardId) {
+      await assertActiveOwnedCreditCard(supabase, currentPayment.user_id, selection.cardId);
+    }
+    changes["payment_method"] = selection.paymentMethod;
+    changes["card_id"] = selection.cardId;
+  }
+  if (patch.descricao !== undefined) changes["description"] = patch.descricao;
+  if (patch.categoria !== undefined) changes["category"] = patch.categoria;
+  if (patch.valor !== undefined) changes["amount"] = patch.valor;
+  if (patch.frequencia !== undefined) changes["frequency"] = patch.frequencia;
+  if (patch.dia_vencimento !== undefined) changes["due_day"] = patch.dia_vencimento;
+  if (patch.proxima_cobranca !== undefined) changes["next_charge_at"] = patch.proxima_cobranca;
+  if (patch.parcela_atual !== undefined) changes["installment_current"] = patch.parcela_atual;
+  if (patch.total_parcelas !== undefined) changes["installment_total"] = patch.total_parcelas;
+  if (patch.gerar_automaticamente !== undefined)
+    changes["auto_generate"] = patch.gerar_automaticamente;
+  if (patch.ativo !== undefined) changes["active"] = patch.ativo;
+  changes["updated_at"] = new Date().toISOString();
+
+  const { data, error } = await supabase
+    .from("commitments")
+    .update(changes as never)
+    .eq("id", id)
+    .select(SELECT)
+    .maybeSingle();
+
+  if (error) return { ok: false as const, erro: error.message };
+  if (!data) return { ok: false as const, erro: "Compromisso não encontrado" };
+  return { ok: true as const, compromisso: serializeCommitment(data as unknown as CommitmentRow) };
+}
+
+/* ------------------------------------------------- cobrança / lançamentos */
+
+/**
+ * Registra a cobrança de um compromisso criando o lançamento correspondente
+ * e avançando o compromisso. Nunca duplica: se já existir lançamento para o
+ * período, apenas devolve o existente.
+ */
+export async function chargeCommitment(
+  supabase: AuthedClient,
+  userId: string,
+  row: CommitmentRow,
+  chargeISO?: string,
+) {
+  const charge = chargeISO ?? row.next_charge_at ?? getLocalDateString();
+  const periodKey = periodKeyFor(row, charge);
+
+  const { data: existing } = await supabase
+    .from("transactions")
+    .select("id")
+    .eq("commitment_id", row.id)
+    .eq("period_key", periodKey)
+    .maybeSingle();
+
+  if (existing) {
+    return { ok: true as const, duplicado: true, transacao_id: existing.id };
+  }
+
+  const isInstallment = row.commitment_type === "installment";
+  const current = row.installment_current ?? 1;
+
+  // A deactivated card remains historical data, but must not silently receive
+  // a new credit charge. The user can reassign the commitment before retrying.
+  if (row.payment_method === "credit_card" && row.card_id) {
+    await assertActiveOwnedCreditCard(supabase, userId, row.card_id);
+  }
+
+  const billing = await resolveBillingSnapshot(supabase, userId, {
+    kind: row.transaction_kind,
+    paymentMethod: row.payment_method,
+    cardId: row.card_id,
+    occurredAt: charge,
+  });
+
+  const installmentAmount = installmentAmountFor(row, current);
+
+  try {
+    await assertPostCutoverCashMovement(supabase, userId, {
+      kind: row.transaction_kind as "income" | "expense",
+      amount: installmentAmount,
+      paymentMethod: row.payment_method,
+      occurredAt: charge,
+    });
+  } catch (error) {
+    return {
+      ok: false as const,
+      erro:
+        error instanceof Error
+          ? error.message
+          : "Movimentação anterior ao acompanhamento de caixa.",
+    };
+  }
+
+  const { data: created, error } = await supabase
+    .from("transactions")
+    .insert({
+      user_id: userId,
+      kind: row.transaction_kind,
+      amount: installmentAmount,
+      category: row.category,
+      description: row.description,
+      occurred_at: charge,
+      parceled: isInstallment,
+      installment_number: isInstallment ? current : null,
+      installment_total: isInstallment ? row.installment_total : null,
+      installment_total_amount: row.installment_total_amount
+        ? Number(row.installment_total_amount)
+        : null,
+      commitment_id: row.id,
+      period_key: periodKey,
+      recurrence_label: isInstallment ? null : frequencyLabel(row),
+      payment_method: row.payment_method,
+      card_id: row.card_id,
+      ...billing,
+    } as never)
+    .select("id")
+    .maybeSingle();
+
+  if (error) return { ok: false as const, erro: error.message };
+
+  const frequency = (isInstallment ? "monthly" : (row.frequency ?? "monthly")) as Frequency;
+  const nextCharge = advanceDate(charge, frequency, row.due_day);
+  const finished =
+    isInstallment && row.installment_total ? current >= row.installment_total : false;
+
+  const patch: Record<string, unknown> = {
+    last_charge_at: charge,
+    next_charge_at: finished ? null : nextCharge,
+    active: !finished,
+    updated_at: new Date().toISOString(),
+  };
+  if (isInstallment && !finished) patch["installment_current"] = current + 1;
+
+  const { error: commitmentError } = await supabase
+    .from("commitments")
+    .update(patch as never)
+    .eq("id", row.id);
+
+  if (commitmentError) {
+    // Keep the write path compensating-safe: do not leave a materialized
+    // transaction behind when advancing its source commitment fails.
+    if (created?.id) {
+      await supabase.from("transactions").delete().eq("id", created.id);
+    }
+    return { ok: false as const, erro: commitmentError.message };
+  }
+
+  return {
+    ok: true as const,
+    duplicado: false,
+    transacao_id: created?.id,
+    valor: installmentAmount,
+    descricao: row.description,
+    data: charge,
+    parcela_registrada: isInstallment ? current : null,
+    total_parcelas: isInstallment ? row.installment_total : null,
+    proxima_cobranca: finished ? null : nextCharge,
+    concluido: finished,
+  };
+}
+
+/** Compromissos que vencem hoje (usados nos lembretes inteligentes). */
+export async function dueToday(supabase: AuthedClient) {
+  const today = getLocalDateString();
+  const rows = await listCommitments(supabase);
+  const due = rows.filter((r) => r.next_charge_at && r.next_charge_at <= today);
+
+  const pending: CommitmentRow[] = [];
+  for (const row of due) {
+    const periodKey = periodKeyFor(row, row.next_charge_at!);
+    const { data } = await supabase
+      .from("transactions")
+      .select("id")
+      .eq("commitment_id", row.id)
+      .eq("period_key", periodKey)
+      .maybeSingle();
+    if (!data) pending.push(row);
+  }
+  return pending;
+}
+
+/**
+ * Geração automática: cobranças de recorrências cuja data já passou são
+ * lançadas sozinhas. Vencimentos de hoje e parcelamentos ficam para o
+ * lembrete conversacional (confirmação da pessoa).
+ */
+export async function syncDueCommitments(supabase: AuthedClient, userId: string) {
+  const today = getLocalDateString();
+  const rows = await listCommitments(supabase);
+  const gerados: string[] = [];
+
+  for (const row of rows) {
+    if (row.commitment_type !== "recurring" || !row.auto_generate) continue;
+    let guard = 0;
+    let cursor: CommitmentRow = row;
+    while (cursor.next_charge_at && cursor.next_charge_at < today && guard < 24) {
+      guard += 1;
+      const result = await chargeCommitment(supabase, userId, cursor, cursor.next_charge_at);
+      if (!result.ok) break;
+      if (!result.duplicado) gerados.push(cursor.description);
+      const frequency = (cursor.frequency ?? "monthly") as Frequency;
+      cursor = {
+        ...cursor,
+        last_charge_at: cursor.next_charge_at,
+        next_charge_at: advanceDate(cursor.next_charge_at, frequency, cursor.due_day),
+      };
+    }
+  }
+
+  return { gerados, total: gerados.length };
+}
+
+/* ------------------------------------------------------------- agregações */
+
+export async function commitmentsSummary(supabase: AuthedClient) {
+  const rows = await listCommitments(supabase);
+  const recorrencias = rows.filter((r) => r.commitment_type === "recurring");
+  const parcelamentos = rows.filter((r) => r.commitment_type === "installment");
+
+  const current = localMonthRange();
+  const endOfMonth = current.end;
+  const today = getLocalDateString();
+
+  return {
+    total_compromissos: rows.length,
+    gasto_fixo_mensal: recorrencias
+      .filter((r) => r.transaction_kind === "expense")
+      .reduce((s, r) => s + monthlyEquivalent(r), 0),
+    parcelas_mensais: parcelamentos.reduce((s, r) => s + Number(r.amount), 0),
+    comprometimento_mensal_total: rows
+      .filter((r) => r.transaction_kind === "expense")
+      .reduce((s, r) => s + monthlyEquivalent(r), 0),
+    custo_anual_recorrencias: recorrencias.reduce((s, r) => s + yearlyEquivalent(r), 0),
+    vencem_este_mes: rows
+      .filter(
+        (r) => r.next_charge_at && r.next_charge_at >= today && r.next_charge_at <= endOfMonth,
+      )
+      .map(serializeCommitment),
+    recorrencias: recorrencias.map(serializeCommitment),
+    parcelamentos: parcelamentos.map(serializeCommitment),
+  };
+}

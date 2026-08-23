@@ -1,0 +1,349 @@
+import type { AuthedClient } from "@/lib/finance.server";
+import {
+  civilDayDistance,
+  getLocalDateString,
+  localMonthRange,
+  shiftCivilDate,
+  shiftCivilDateByMonths,
+} from "@/lib/local-date";
+import {
+  calculateBudgetProgress,
+  listCategoryBudgets,
+  mostCommittedProgress,
+  type BudgetProgress,
+} from "@/lib/financial-budget-engine.server";
+import { listCommitments, monthlyEquivalent, type CommitmentRow } from "@/lib/commitments.server";
+
+export type AnalyticsPeriod = {
+  start: string;
+  end: string;
+  label?: string;
+};
+
+export type AnalyticsTransaction = {
+  id: string;
+  kind: "income" | "expense";
+  amount: number | string;
+  category: string;
+  description: string | null;
+  occurred_at: string;
+};
+
+export type FinancialResult = "surplus" | "deficit" | "balanced";
+export type ChangeDirection = "increase" | "decrease" | "unchanged";
+
+export type FinancialSummary = {
+  incomeTotal: number;
+  expenseTotal: number;
+  balance: number;
+  transactionCount: number;
+  expenseTransactionCount: number;
+  incomeTransactionCount: number;
+  savingsRate: number | null;
+  financialResult: FinancialResult;
+};
+
+export type CategoryBreakdown = {
+  category: string;
+  amount: number;
+  percentageOfExpenses: number;
+  count: number;
+};
+
+export type LargestExpense = {
+  id: string;
+  description: string | null;
+  category: string;
+  amount: number;
+  occurredAt: string;
+} | null;
+
+export type FinancialChange = {
+  current: number;
+  previous: number;
+  absoluteChange: number;
+  percentageChange: number | null;
+  direction: ChangeDirection;
+};
+
+export type BudgetHealth = {
+  totalBudgets: number;
+  normalCount: number;
+  attentionCount: number;
+  exceededCount: number;
+  mostCommittedBudget: BudgetProgress | null;
+};
+
+export type MonthlyClose = {
+  period: AnalyticsPeriod;
+  isPartialPeriod: boolean;
+  transactions: AnalyticsTransaction[];
+  summary: FinancialSummary;
+  comparison: {
+    income: FinancialChange;
+    expenses: FinancialChange;
+    balance: FinancialChange;
+    currentIsPartial: boolean;
+  };
+  expenses: {
+    largest: LargestExpense;
+    categoryBreakdown: CategoryBreakdown[];
+    topCategories: CategoryBreakdown[];
+    averageDailyExpense: number | null;
+  };
+  budgets: BudgetHealth;
+  recurring: {
+    activeRecurringCount: number;
+    monthlyRecurringEquivalent: number;
+    recurringCommitmentRatio: number | null;
+  };
+};
+
+export function financialResultFor(balance: number): FinancialResult {
+  return balance > 0 ? "surplus" : balance < 0 ? "deficit" : "balanced";
+}
+
+export function percentageChange(current: number, previous: number): number | null {
+  return previous === 0 ? null : ((current - previous) / previous) * 100;
+}
+
+export function changeDirection(current: number, previous: number): ChangeDirection {
+  if (current > previous) return "increase";
+  if (current < previous) return "decrease";
+  return "unchanged";
+}
+
+export function makeFinancialChange(current: number, previous: number): FinancialChange {
+  return {
+    current,
+    previous,
+    absoluteChange: current - previous,
+    percentageChange: percentageChange(current, previous),
+    direction: changeDirection(current, previous),
+  };
+}
+
+export function calculateFinancialSummary(rows: AnalyticsTransaction[]): FinancialSummary {
+  const incomeRows = rows.filter((row) => row.kind === "income");
+  const expenseRows = rows.filter((row) => row.kind === "expense");
+  const incomeTotal = incomeRows.reduce((sum, row) => sum + Number(row.amount), 0);
+  const expenseTotal = expenseRows.reduce((sum, row) => sum + Number(row.amount), 0);
+  const balance = incomeTotal - expenseTotal;
+  return {
+    incomeTotal,
+    expenseTotal,
+    balance,
+    transactionCount: rows.length,
+    expenseTransactionCount: expenseRows.length,
+    incomeTransactionCount: incomeRows.length,
+    savingsRate: incomeTotal > 0 ? (balance / incomeTotal) * 100 : null,
+    financialResult: financialResultFor(balance),
+  };
+}
+
+export function calculateCategoryBreakdown(rows: AnalyticsTransaction[]): CategoryBreakdown[] {
+  const expenses = rows.filter((row) => row.kind === "expense");
+  const total = expenses.reduce((sum, row) => sum + Number(row.amount), 0);
+  const grouped = new Map<string, { amount: number; count: number }>();
+  for (const row of expenses) {
+    const current = grouped.get(row.category) ?? { amount: 0, count: 0 };
+    current.amount += Number(row.amount);
+    current.count += 1;
+    grouped.set(row.category, current);
+  }
+  return [...grouped.entries()]
+    .map(([category, values]) => ({
+      category,
+      amount: values.amount,
+      percentageOfExpenses: total > 0 ? (values.amount / total) * 100 : 0,
+      count: values.count,
+    }))
+    .sort(
+      (left, right) => right.amount - left.amount || left.category.localeCompare(right.category),
+    );
+}
+
+export function topExpenseCategories(rows: AnalyticsTransaction[], limit = 3): CategoryBreakdown[] {
+  return calculateCategoryBreakdown(rows).slice(0, Math.max(0, limit));
+}
+
+export function largestExpenseFromRows(rows: AnalyticsTransaction[]): LargestExpense {
+  const largest = rows
+    .filter((row) => row.kind === "expense")
+    .sort((left, right) => Number(right.amount) - Number(left.amount))[0];
+  return largest
+    ? {
+        id: largest.id,
+        description: largest.description,
+        category: largest.category,
+        amount: Number(largest.amount),
+        occurredAt: largest.occurred_at,
+      }
+    : null;
+}
+
+export function budgetHealthFromProgress(progress: BudgetProgress[]): BudgetHealth {
+  return {
+    totalBudgets: progress.length,
+    normalCount: progress.filter((item) => item.status === "normal").length,
+    attentionCount: progress.filter((item) => item.status === "attention").length,
+    exceededCount: progress.filter((item) => item.status === "exceeded").length,
+    mostCommittedBudget: mostCommittedProgress(progress),
+  };
+}
+
+export function recurringSummaryFromRows(rows: CommitmentRow[]) {
+  const activeRecurring = rows.filter(
+    (row) =>
+      row.active &&
+      row.auto_generate &&
+      row.commitment_type === "recurring" &&
+      row.transaction_kind === "expense",
+  );
+  return {
+    activeRecurringCount: activeRecurring.length,
+    monthlyRecurringEquivalent: activeRecurring.reduce(
+      (sum, row) => sum + monthlyEquivalent(row),
+      0,
+    ),
+  };
+}
+
+export function averageDailyExpense(
+  expenseTotal: number,
+  period: AnalyticsPeriod,
+  now = new Date(),
+): number | null {
+  const today = getLocalDateString(now);
+  if (today < period.start) return null;
+  const isCurrent = today >= period.start && today <= period.end;
+  const denominator = isCurrent
+    ? Math.max(1, civilDayDistance(period.start, today) + 1)
+    : Math.max(1, civilDayDistance(period.start, period.end) + 1);
+  return expenseTotal / denominator;
+}
+
+function isCurrentPeriod(period: AnalyticsPeriod, now: Date): boolean {
+  return period.start === localMonthRange(now).start;
+}
+
+function previousPeriod(period: AnalyticsPeriod): AnalyticsPeriod {
+  return {
+    start: shiftCivilDateByMonths(period.start, -1, 1),
+    end: shiftCivilDate(period.start, -1),
+    label: "mês anterior",
+  };
+}
+
+type TransactionQuery = {
+  select(columns: string): TransactionQuery;
+  gte(column: string, value: string): TransactionQuery;
+  lt(column: string, value: string): TransactionQuery;
+  order(
+    column: string,
+    options: { ascending: boolean },
+  ): Promise<{ data: AnalyticsTransaction[] | null; error: Error | null }>;
+};
+
+async function loadTransactions(
+  supabase: AuthedClient,
+  period: AnalyticsPeriod,
+): Promise<AnalyticsTransaction[]> {
+  const endExclusiveISO = shiftCivilDate(period.end, 1);
+  const query = (supabase.from("transactions") as unknown as TransactionQuery)
+    .select("id, kind, amount, category, description, occurred_at")
+    .gte("occurred_at", period.start)
+    .lt("occurred_at", endExclusiveISO);
+  const { data, error } = await query.order("occurred_at", { ascending: false });
+  if (error) throw error;
+  return data ?? [];
+}
+
+async function summarizePeriod(supabase: AuthedClient, period: AnalyticsPeriod) {
+  const rows = await loadTransactions(supabase, period);
+  return { rows, summary: calculateFinancialSummary(rows) };
+}
+
+export async function getMonthlyFinancialSummary(supabase: AuthedClient, period: AnalyticsPeriod) {
+  return (await summarizePeriod(supabase, period)).summary;
+}
+
+export async function compareMonthlyFinancials(supabase: AuthedClient, period: AnalyticsPeriod) {
+  const previous = previousPeriod(period);
+  const [currentSummary, previousSummary] = await Promise.all([
+    getMonthlyFinancialSummary(supabase, period),
+    getMonthlyFinancialSummary(supabase, previous),
+  ]);
+  return {
+    income: makeFinancialChange(currentSummary.incomeTotal, previousSummary.incomeTotal),
+    expenses: makeFinancialChange(currentSummary.expenseTotal, previousSummary.expenseTotal),
+    balance: makeFinancialChange(currentSummary.balance, previousSummary.balance),
+    currentIsPartial: isCurrentPeriod(period, new Date()),
+  };
+}
+
+export async function getMonthlyBudgetHealth(
+  supabase: AuthedClient,
+  userId: string,
+  period: AnalyticsPeriod,
+  rows?: AnalyticsTransaction[],
+): Promise<BudgetHealth> {
+  const budgets = await listCategoryBudgets(supabase, userId, period.start);
+  const transactions = rows ?? (await loadTransactions(supabase, period));
+  const spentByCategory = new Map<string, number>();
+  for (const row of transactions) {
+    if (row.kind === "expense")
+      spentByCategory.set(
+        row.category,
+        (spentByCategory.get(row.category) ?? 0) + Number(row.amount),
+      );
+  }
+  return budgetHealthFromProgress(
+    budgets.map((budget) =>
+      calculateBudgetProgress(budget, spentByCategory.get(budget.category) ?? 0),
+    ),
+  );
+}
+
+export async function getMonthlyClose(
+  supabase: AuthedClient,
+  userId: string,
+  period: AnalyticsPeriod,
+  options: { now?: Date; topCategoryLimit?: number; commitments?: CommitmentRow[] } = {},
+): Promise<MonthlyClose> {
+  const now = options.now ?? new Date();
+  const previous = previousPeriod(period);
+  const [current, prior, budgets, commitments] = await Promise.all([
+    summarizePeriod(supabase, period),
+    summarizePeriod(supabase, previous),
+    getMonthlyBudgetHealth(supabase, userId, period),
+    options.commitments ?? listCommitments(supabase),
+  ]);
+  const recurring = recurringSummaryFromRows(commitments);
+  return {
+    period,
+    isPartialPeriod: isCurrentPeriod(period, now),
+    transactions: current.rows,
+    summary: current.summary,
+    comparison: {
+      income: makeFinancialChange(current.summary.incomeTotal, prior.summary.incomeTotal),
+      expenses: makeFinancialChange(current.summary.expenseTotal, prior.summary.expenseTotal),
+      balance: makeFinancialChange(current.summary.balance, prior.summary.balance),
+      currentIsPartial: isCurrentPeriod(period, now),
+    },
+    expenses: {
+      largest: largestExpenseFromRows(current.rows),
+      categoryBreakdown: calculateCategoryBreakdown(current.rows),
+      topCategories: topExpenseCategories(current.rows, options.topCategoryLimit ?? 3),
+      averageDailyExpense: averageDailyExpense(current.summary.expenseTotal, period, now),
+    },
+    budgets,
+    recurring: {
+      ...recurring,
+      recurringCommitmentRatio:
+        current.summary.incomeTotal > 0
+          ? (recurring.monthlyRecurringEquivalent / current.summary.incomeTotal) * 100
+          : null,
+    },
+  };
+}

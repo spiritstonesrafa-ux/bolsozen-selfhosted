@@ -1,0 +1,252 @@
+import { describe, expect, it } from "vitest";
+import {
+  assertPostCutoverCashDate,
+  calculateCashBalance,
+  localDateAtActivation,
+  PreCutoverCashMovementError,
+  resolveCashImpact,
+  resolveSettlementCashImpact,
+} from "@/lib/cash-balance.server";
+
+const settings = {
+  user_id: "user-1",
+  opening_balance: 1000,
+  activated_at: "2026-08-17T20:00:00.000Z",
+};
+
+describe("cash impact domain", () => {
+  it.each([
+    [{ kind: "income", amount: 100 }, 100, 0],
+    [{ kind: "expense", amount: 25, paymentMethod: "cash" }, -25, 25],
+    [{ kind: "expense", amount: 25, paymentMethod: "pix" }, -25, 25],
+    [{ kind: "expense", amount: 25, paymentMethod: "debit_card" }, -25, 25],
+    [{ kind: "expense", amount: 25, paymentMethod: "credit_card" }, 0, 25],
+    [{ kind: "expense", amount: 25 }, -25, 25],
+  ] as const)("resolves %j", (input, cashDelta, expenseDelta) => {
+    expect(resolveCashImpact(input)).toEqual({ cashDelta, expenseDelta });
+  });
+
+  it("resolves settlement as a cash outflow only", () => {
+    expect(resolveSettlementCashImpact(100)).toBe(-100);
+  });
+
+  it("rejects unknown kind and invalid amounts", () => {
+    expect(() => resolveCashImpact({ kind: "refund" as never, amount: 1 })).toThrow();
+    expect(() => resolveCashImpact({ kind: "income", amount: 0 })).toThrow();
+    expect(() => resolveCashImpact({ kind: "expense", amount: 0 })).toThrow();
+    expect(() => resolveCashImpact({ kind: "expense", amount: "NaN" })).toThrow();
+    expect(() => resolveSettlementCashImpact(0)).toThrow();
+    expect(() => resolveSettlementCashImpact(-1)).toThrow();
+  });
+});
+
+describe("post-cutover cash balance", () => {
+  it("uses the São Paulo civil activation date and permits the same day", () => {
+    expect(localDateAtActivation("2026-08-17T02:00:00.000Z")).toBe("2026-08-16");
+    expect(() =>
+      assertPostCutoverCashDate(settings, {
+        kind: "expense",
+        amount: 10,
+        paymentMethod: "pix",
+        occurredAt: "2026-08-17",
+      }),
+    ).not.toThrow();
+  });
+
+  it("blocks pre-cutover cash movements but allows retroactive credit purchases", () => {
+    expect(() =>
+      assertPostCutoverCashDate(settings, {
+        kind: "expense",
+        amount: 10,
+        paymentMethod: "cash",
+        occurredAt: "2026-08-16",
+      }),
+    ).toThrow(PreCutoverCashMovementError);
+    expect(() =>
+      assertPostCutoverCashDate(settings, {
+        kind: "expense",
+        amount: 10,
+        paymentMethod: "credit_card",
+        occurredAt: "2026-08-16",
+      }),
+    ).not.toThrow();
+  });
+
+  it("returns NOT_CONFIGURED without an anchor", () => {
+    expect(calculateCashBalance(null, [], [])).toEqual({ status: "NOT_CONFIGURED" });
+  });
+
+  it("adds income and subtracts cash-like expenses", () => {
+    expect(
+      calculateCashBalance(
+        settings,
+        [
+          { kind: "income", amount: 100, created_at: settings.activated_at },
+          { kind: "expense", amount: 100, paymentMethod: "pix", created_at: settings.activated_at },
+        ],
+        [],
+      ),
+    ).toMatchObject({ balance: 1000, transactionCashDelta: 0 });
+  });
+
+  it("does not reduce cash for a credit purchase", () => {
+    expect(
+      calculateCashBalance(
+        settings,
+        [
+          {
+            kind: "expense",
+            amount: 100,
+            paymentMethod: "credit_card",
+            created_at: settings.activated_at,
+          },
+        ],
+        [],
+      ),
+    ).toMatchObject({ balance: 1000, transactionCashDelta: 0 });
+  });
+
+  it("subtracts settlement without adding an expense", () => {
+    const result = calculateCashBalance(
+      settings,
+      [
+        {
+          kind: "expense",
+          amount: 100,
+          paymentMethod: "credit_card",
+          created_at: settings.activated_at,
+        },
+      ],
+      [{ amount: 100, paid_at: settings.activated_at }],
+    );
+    expect(result).toMatchObject({ balance: 900, settlementCashDelta: -100 });
+    expect(
+      resolveCashImpact({ kind: "expense", amount: 100, paymentMethod: "credit_card" })
+        .expenseDelta,
+    ).toBe(100);
+  });
+
+  it("reconciles available balance without double-counting credit purchases", () => {
+    const result = calculateCashBalance(
+      { ...settings, opening_balance: 100 },
+      [
+        { kind: "income", amount: 1000, paymentMethod: null, created_at: settings.activated_at },
+        { kind: "expense", amount: 100, paymentMethod: "pix", created_at: settings.activated_at },
+        {
+          kind: "expense",
+          amount: 300,
+          paymentMethod: "credit_card",
+          created_at: settings.activated_at,
+        },
+      ],
+      [{ amount: 120, paid_at: settings.activated_at }],
+    );
+
+    expect(result).toMatchObject({
+      balance: 880,
+      transactionCashDelta: 900,
+      settlementCashDelta: -120,
+    });
+  });
+
+  it("excludes pre-cutover rows at the query contract boundary", () => {
+    const postCutover = [
+      { kind: "income" as const, amount: 100, created_at: settings.activated_at },
+    ];
+    expect(calculateCashBalance(settings, postCutover, [])).toMatchObject({ balance: 1100 });
+  });
+
+  it("keeps settlement separate from invoice and card budget dimensions", () => {
+    expect(resolveSettlementCashImpact(100)).toBe(-100);
+    expect(
+      resolveCashImpact({ kind: "expense", amount: 100, paymentMethod: "credit_card" }),
+    ).toEqual({
+      cashDelta: 0,
+      expenseDelta: 100,
+    });
+  });
+});
+
+describe("initial balance zero contract", () => {
+  const zeroSettings = { ...settings, opening_balance: 0 };
+
+  it("accepts an explicit zero opening balance", () => {
+    expect(calculateCashBalance(zeroSettings, [], [])).toMatchObject({
+      status: "READY",
+      openingBalance: 0,
+      balance: 0,
+    });
+  });
+
+  it("adds income to a zero opening balance", () => {
+    expect(
+      calculateCashBalance(
+        zeroSettings,
+        [{ kind: "income", amount: 100, created_at: settings.activated_at }],
+        [],
+      ),
+    ).toMatchObject({ balance: 100 });
+  });
+
+  it("subtracts cash expenses from a zero opening balance", () => {
+    expect(
+      calculateCashBalance(
+        zeroSettings,
+        [
+          { kind: "income", amount: 100, created_at: settings.activated_at },
+          { kind: "expense", amount: 40, paymentMethod: "pix", created_at: settings.activated_at },
+        ],
+        [],
+      ),
+    ).toMatchObject({ balance: 60 });
+  });
+
+  it("does not reduce zero opening cash for a credit purchase", () => {
+    expect(
+      calculateCashBalance(
+        zeroSettings,
+        [
+          { kind: "income", amount: 100, created_at: settings.activated_at },
+          {
+            kind: "expense",
+            amount: 50,
+            paymentMethod: "credit_card",
+            created_at: settings.activated_at,
+          },
+        ],
+        [],
+      ),
+    ).toMatchObject({ balance: 100 });
+  });
+
+  it("subtracts a settlement from zero opening cash once", () => {
+    expect(
+      calculateCashBalance(
+        zeroSettings,
+        [{ kind: "income", amount: 100, created_at: settings.activated_at }],
+        [{ amount: 30, paid_at: settings.activated_at }],
+      ),
+    ).toMatchObject({ balance: 70, settlementCashDelta: -30 });
+  });
+
+  it.each([
+    [-1, 0],
+    [Number.NaN, 0],
+    [Number.POSITIVE_INFINITY, 0],
+  ])("rejects invalid opening balance %j", (openingBalance) => {
+    expect(() =>
+      calculateCashBalance({ ...settings, opening_balance: openingBalance }, [], []),
+    ).toThrow("Valor monetário inválido.");
+  });
+
+  it("rejects an empty opening balance instead of converting it to zero", () => {
+    expect(() => calculateCashBalance({ ...settings, opening_balance: "" }, [], [])).toThrow(
+      "Valor monetário inválido.",
+    );
+  });
+
+  it("keeps missing settings distinct from an explicit zero", () => {
+    expect(calculateCashBalance(null, [], [])).toEqual({ status: "NOT_CONFIGURED" });
+    expect(calculateCashBalance(zeroSettings, [], [])).not.toEqual({ status: "NOT_CONFIGURED" });
+  });
+});
