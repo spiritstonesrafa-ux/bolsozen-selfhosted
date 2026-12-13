@@ -8,10 +8,12 @@
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111827)](https://react.dev/)
 [![TanStack Start](https://img.shields.io/badge/TanStack_Start-Full_Stack-FF4154)](https://tanstack.com/start)
 [![Supabase](https://img.shields.io/badge/Supabase-PostgreSQL-3FCF8E?logo=supabase&logoColor=white)](https://supabase.com/)
+[![Vercel](https://img.shields.io/badge/Vercel-Live-000000?logo=vercel&logoColor=white)](https://bolsozen-selfhosted.vercel.app)
 [![Docker](https://img.shields.io/badge/Docker-Self--hosted-2496ED?logo=docker&logoColor=white)](https://www.docker.com/)
+[![CI](https://github.com/spiritstonesrafa-ux/bolsozen-selfhosted/actions/workflows/ci.yml/badge.svg)](https://github.com/spiritstonesrafa-ux/bolsozen-selfhosted/actions/workflows/ci.yml)
 <p>
-  <a href="https://bolsozen-site-public.lovable.app">
-    <img src="https://img.shields.io/badge/Visitar_o_BolsoZen-0F766E?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Acessar a landing page do BolsoZen">
+  <a href="https://bolsozen-selfhosted.vercel.app">
+    <img src="https://img.shields.io/badge/Acessar_o_BolsoZen-0F766E?style=for-the-badge&logo=vercel&logoColor=white" alt="Acessar o BolsoZen em produção">
   </a>
 </p>
 
@@ -72,9 +74,10 @@ O BolsoZen adota uma experiência conversacional com processamento financeiro de
 - compromissos e parcelamentos futuros;
 - resumo mensal e comparação com o período anterior.
 
-### Experiência e notificações
+### Experiência, autenticação e notificações
 
-- interface responsiva e mobile-first;
+- login por e-mail/senha e Google OAuth (PKCE);
+- interface responsiva, mobile-first e instalável como PWA;
 - temas claro e escuro;
 - navegação acessível por teclado;
 - estados de carregamento, vazio, erro e item não encontrado;
@@ -102,9 +105,11 @@ O BolsoZen funciona integralmente sem depender de IA. O processamento financeiro
 
 - ownership aplicado por `user_id` nas operações financeiras;
 - isolamento entre contas validado no backend e nos testes E2E;
-- Row Level Security no Supabase;
+- Row Level Security no Supabase otimizado com `(select auth.uid())`;
 - consultas e mutações executadas por funções server-side;
-- Content Security Policy com nonce no ambiente self-hosted;
+- proteção CSRF por origem configurável (`CSRF_TRUSTED_ORIGINS`, com derivação automática na Vercel);
+- Content Security Policy com nonce no ambiente self-hosted e em produção;
+- endpoint `/api/health` com `Cache-Control: no-store` para probes de saúde;
 - segredos de runtime fora do bundle entregue ao navegador;
 - snapshots de fechamento e vencimento para impedir reclassificação retroativa de compras;
 - pagamentos de cartão armazenados separadamente das despesas;
@@ -113,22 +118,22 @@ O BolsoZen funciona integralmente sem depender de IA. O processamento financeiro
 
 ## Tecnologias
 
-| Camada               | Tecnologias                                                       |
-| -------------------- | ----------------------------------------------------------------- |
-| Frontend             | React 19, TypeScript, Tailwind CSS 4, Radix UI, Recharts e Motion |
-| Full stack           | TanStack Start, TanStack Router, TanStack Query, Vite e Nitro     |
-| Backend e validação  | Node.js 22, funções server-side e Zod                             |
-| Banco e autenticação | Supabase e PostgreSQL com RLS                                     |
-| Testes               | Vitest e Playwright                                               |
-| Infraestrutura       | Docker Compose e execução self-hosted                             |
+| Camada               | Tecnologias                                                   |
+| -------------------- | ------------------------------------------------------------- |
+| Frontend             | React 19, TypeScript, Tailwind CSS 4, Radix UI e Motion       |
+| Full stack           | TanStack Start, TanStack Router, TanStack Query, Vite e Nitro |
+| Backend e validação  | Node.js 22+, funções server-side e Zod                        |
+| Banco e autenticação | Supabase, PostgreSQL 17 com RLS e Google OAuth (PKCE)         |
+| Testes               | Vitest e Playwright                                           |
+| Infraestrutura       | Vercel, Docker Compose e GitHub Actions CI                    |
 
 ## Qualidade e homologação
 
-Na última homologação técnica registrada:
+Na validação contínua mais recente do projeto:
 
-- **571/571 testes unitários aprovados**;
-- **105/105 testes Playwright aprovados**;
-- build de produção aprovado;
+- **588/588 testes unitários aprovados** (38 arquivos com Vitest);
+- **105 cenários Playwright** estruturados (com lock multiplataforma Windows/Linux);
+- `typecheck` (`tsc --noEmit`), `lint` (`eslint .`), testes e `build` validados automaticamente no GitHub Actions CI;
 - fluxos mobile e desktop validados;
 - acessibilidade e navegação por teclado validadas;
 - zero resíduo após os cenários E2E;
@@ -166,15 +171,32 @@ docker compose up --build
 
 A aplicação ficará disponível em [http://localhost:3000](http://localhost:3000).
 
-Detalhes operacionais de publicação, proxy reverso, HTTPS, backup e rollback ficam fora deste mirror público.
+### Banco de dados (Supabase)
+
+Todas as **20 migrations SQL** (tabelas, policies RLS otimizadas, RPCs de fatura/agendamento e índices) estão versionadas em `supabase/migrations/` e devem ser aplicadas em ordem cronológica no seu projeto Supabase.
+
+Para habilitar o botão **Continuar com Google**:
+
+- crie um cliente OAuth 2.0 (Aplicativo da Web) no Google Cloud Console apontando o callback para `https://<seu-project-ref>.supabase.co/auth/v1/callback`;
+- ative o provedor **Google** e configure `Site URL` / `Redirect URLs` no painel **Authentication** do Supabase.
+
+### Deploy na Vercel
+
+O [vite.config.ts](vite.config.ts) seleciona automaticamente `preset: "vercel"` quando `VERCEL=1` (mantendo `node-server` no Docker/local), e `CSRF_TRUSTED_ORIGINS` é derivada automaticamente a partir de `VERCEL_PROJECT_PRODUCTION_URL` / `VERCEL_URL` se não houver valor explícito.
+
+Configure as seguintes variáveis de ambiente na Vercel (`production` e `preview`):
+
+- `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_SUPABASE_PROJECT_ID`;
+- `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`;
+- `AI_PROVIDER=disabled` (e, opcionalmente, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`).
 
 ## Scripts principais
 
-| Comando            | Descrição                                  |
-| ------------------ | ------------------------------------------ |
-| `npm run dev`      | Inicia o ambiente de desenvolvimento.      |
-| `npm run build`    | Gera o build de produção.                  |
-| `npm run start`    | Executa o servidor Node gerado pelo Nitro. |
+| Comando             | Descrição                                  |
+| ------------------- | ------------------------------------------ |
+| `npm run dev`       | Inicia o ambiente de desenvolvimento.      |
+| `npm run build`     | Gera o build de produção.                  |
+| `npm run start`     | Executa o servidor Node gerado pelo Nitro. |
 | `npm run lint`      | Executa a análise estática com ESLint.     |
 | `npm run typecheck` | Executa a verificação de tipos TypeScript. |
 | `npm run format`    | Formata o projeto com Prettier.            |
@@ -184,22 +206,23 @@ Detalhes operacionais de publicação, proxy reverso, HTTPS, backup e rollback f
 ## Estrutura conceitual
 
 ```text
-src/routes/      rotas, páginas e endpoints
-src/lib/         regras de domínio e serviços server-side
-e2e/             cenários Playwright e infraestrutura de isolamento
-documentação    decisões e notas técnicas selecionadas
+src/routes/          rotas, páginas e endpoints (inclui /api/chat e /api/health)
+src/lib/             regras de domínio, roteador determinístico e serviços server-side
+supabase/migrations/ 20 migrations SQL versionadas com RLS otimizado
+e2e/                 cenários Playwright e infraestrutura de isolamento multiplataforma
+.github/workflows/   pipeline CI (typecheck, lint, testes unitários e build)
 ```
 
 ## Estado do projeto
 
-O MVP v1 está implementado e tecnicamente homologado. Entre as entregas mais recentes estão a fatura detalhada de cartão e o reforço da integridade de compras parceladas em conversas com o Zen.
+O aplicativo está em produção na Vercel com banco Supabase dedicado, Google OAuth, pipeline CI no GitHub Actions e auditoria de segurança/RLS aplicada.
 
 Próximas evoluções possíveis:
 
+- adicionar imagens e um vídeo curto dos principais fluxos no README;
 - disponibilizar uma demonstração pública com dados fictícios;
-- adicionar imagens e um vídeo curto dos principais fluxos;
-- concluir a ativação operacional dos lembretes automáticos;
-- evoluir observabilidade, documentação de API e integração contínua.
+- concluir a ativação operacional dos lembretes automáticos via cron/Vault;
+- modularizar progressivamente os arquivos maiores e evoluir a observabilidade.
 
 ## Origem do projeto
 
