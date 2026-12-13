@@ -194,7 +194,7 @@ function AuthPage() {
 
         <Button
           type="button"
-          onClick={() => changeMode(mode === "signup" ? "signin" : "signin")}
+          onClick={() => changeMode(mode === "signin" ? "signup" : "signin")}
           variant="ghost"
           className="mt-6 h-11 w-full text-center text-sm font-semibold text-primary"
         >

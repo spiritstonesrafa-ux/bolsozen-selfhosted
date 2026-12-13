@@ -214,6 +214,36 @@ export type Database = {
           },
         ];
       };
+      category_budgets: {
+        Row: {
+          category: string;
+          created_at: string;
+          id: string;
+          limit_amount: number;
+          period_start: string;
+          updated_at: string;
+          user_id: string;
+        };
+        Insert: {
+          category: string;
+          created_at?: string;
+          id?: string;
+          limit_amount: number;
+          period_start: string;
+          updated_at?: string;
+          user_id: string;
+        };
+        Update: {
+          category?: string;
+          created_at?: string;
+          id?: string;
+          limit_amount?: number;
+          period_start?: string;
+          updated_at?: string;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
       cash_balance_settings: {
         Row: {
           activated_at: string;
@@ -268,6 +298,72 @@ export type Database = {
         };
         Relationships: [];
       };
+      notification_deliveries: {
+        Row: {
+          attempt_count: number;
+          created_at: string;
+          id: string;
+          last_attempt_at: string | null;
+          local_date: string;
+          notification_type: string;
+          sent_at: string | null;
+          status: string;
+          user_id: string;
+        };
+        Insert: {
+          attempt_count?: number;
+          created_at?: string;
+          id?: string;
+          last_attempt_at?: string | null;
+          local_date: string;
+          notification_type: string;
+          sent_at?: string | null;
+          status: string;
+          user_id: string;
+        };
+        Update: {
+          attempt_count?: number;
+          created_at?: string;
+          id?: string;
+          last_attempt_at?: string | null;
+          local_date?: string;
+          notification_type?: string;
+          sent_at?: string | null;
+          status?: string;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
+      notification_preferences: {
+        Row: {
+          created_at: string;
+          daily_reminder_enabled: boolean;
+          daily_reminder_time: string | null;
+          id: string;
+          timezone: string | null;
+          updated_at: string;
+          user_id: string;
+        };
+        Insert: {
+          created_at?: string;
+          daily_reminder_enabled?: boolean;
+          daily_reminder_time?: string | null;
+          id?: string;
+          timezone?: string | null;
+          updated_at?: string;
+          user_id: string;
+        };
+        Update: {
+          created_at?: string;
+          daily_reminder_enabled?: boolean;
+          daily_reminder_time?: string | null;
+          id?: string;
+          timezone?: string | null;
+          updated_at?: string;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
       profiles: {
         Row: {
           created_at: string;
@@ -289,6 +385,42 @@ export type Database = {
           id?: string;
           theme?: string;
           updated_at?: string;
+        };
+        Relationships: [];
+      };
+      push_subscriptions: {
+        Row: {
+          auth: string;
+          created_at: string;
+          endpoint: string;
+          id: string;
+          last_seen_at: string | null;
+          p256dh: string;
+          updated_at: string;
+          user_agent: string | null;
+          user_id: string;
+        };
+        Insert: {
+          auth: string;
+          created_at?: string;
+          endpoint: string;
+          id?: string;
+          last_seen_at?: string | null;
+          p256dh: string;
+          updated_at?: string;
+          user_agent?: string | null;
+          user_id: string;
+        };
+        Update: {
+          auth?: string;
+          created_at?: string;
+          endpoint?: string;
+          id?: string;
+          last_seen_at?: string | null;
+          p256dh?: string;
+          updated_at?: string;
+          user_agent?: string | null;
+          user_id?: string;
         };
         Relationships: [];
       };
@@ -371,6 +503,46 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
+      claim_daily_reminder_delivery: {
+        Args: {
+          p_local_date: string;
+          p_max_attempts: number;
+          p_notification_type: string;
+          p_now: string;
+          p_stale_after_seconds: number;
+          p_user_id: string;
+        };
+        Returns: {
+          attempt_count: number;
+          id: string;
+        }[];
+      };
+      finalize_daily_reminder_delivery: {
+        Args: {
+          p_delivery_id: string;
+          p_expired_subscription_ids?: string[];
+          p_nonce: string;
+          p_result: string;
+          p_signature: string;
+          p_timestamp: string;
+        };
+        Returns: Json;
+      };
+      prepare_daily_reminder_batch: {
+        Args: {
+          p_nonce: string;
+          p_signature: string;
+          p_timestamp: string;
+        };
+        Returns: {
+          attempt_count: number;
+          auth: string;
+          delivery_id: string;
+          endpoint: string;
+          p256dh: string;
+          subscription_id: string;
+        }[];
+      };
       record_card_invoice_payment: {
         Args: {
           p_billing_due_date: string;

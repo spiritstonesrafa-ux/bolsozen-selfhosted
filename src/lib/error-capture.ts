@@ -1,11 +1,26 @@
-// Captures the original Error out-of-band so server.ts can recover the stack
+import { AsyncLocalStorage } from "node:async_hooks";
+
+// Captures the original Error per-request so server.ts can recover the stack
 // when h3 has already swallowed the throw into a generic 500 Response.
 
-let lastCapturedError: { error: unknown; at: number } | undefined;
+type CaptureSlot = { error: unknown; at: number } | undefined;
+
+const requestCaptureStore = new AsyncLocalStorage<{ current: CaptureSlot }>();
+let fallbackCapturedError: CaptureSlot;
 const TTL_MS = 5_000;
 
 function record(error: unknown) {
-  lastCapturedError = { error, at: Date.now() };
+  const slot: CaptureSlot = { error, at: Date.now() };
+  const store = requestCaptureStore.getStore();
+  if (store) {
+    store.current = slot;
+    return;
+  }
+  fallbackCapturedError = slot;
+}
+
+export function runWithErrorCapture<T>(fn: () => Promise<T>): Promise<T> {
+  return requestCaptureStore.run({ current: undefined }, fn);
 }
 
 // h3's HTTPError serializes to {"status":500,"unhandled":true,"message":"HTTPError"} —
@@ -70,12 +85,16 @@ if (typeof globalThis.addEventListener === "function") {
 }
 
 export function consumeLastCapturedError(): unknown {
-  if (!lastCapturedError) return undefined;
-  if (Date.now() - lastCapturedError.at > TTL_MS) {
-    lastCapturedError = undefined;
+  const store = requestCaptureStore.getStore();
+  const captured = store ? store.current : fallbackCapturedError;
+  if (!captured) return undefined;
+  if (store) {
+    store.current = undefined;
+  } else {
+    fallbackCapturedError = undefined;
+  }
+  if (Date.now() - captured.at > TTL_MS) {
     return undefined;
   }
-  const { error } = lastCapturedError;
-  lastCapturedError = undefined;
-  return error;
+  return captured.error;
 }

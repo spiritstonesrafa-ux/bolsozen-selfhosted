@@ -25,6 +25,7 @@ import { getAgenda, type AgendaEvent } from "@/lib/agenda.functions";
 import { formatMoney } from "@/lib/format";
 import { supabase } from "@/integrations/supabase/client";
 import { selectChatContext } from "@/lib/chat-context";
+import { queryKeys } from "@/lib/query-keys";
 import { useSpeechRecognition } from "@/hooks/use-speech-recognition";
 import { Mic, Square } from "lucide-react";
 import zenLogo from "@/assets/zen-logo.png";
@@ -59,12 +60,12 @@ function ChatPage() {
   const fetchHistory = useServerFn(getChatHistory);
   const fetchAgenda = useServerFn(getAgenda);
   const { data: history, isLoading } = useQuery({
-    queryKey: ["chat-history"],
+    queryKey: queryKeys.chatHistory,
     queryFn: () => fetchHistory(),
     staleTime: 0,
     refetchOnMount: "always",
   });
-  const { data: agenda } = useQuery({ queryKey: ["agenda"], queryFn: () => fetchAgenda() });
+  const { data: agenda } = useQuery({ queryKey: queryKeys.agenda, queryFn: () => fetchAgenda() });
 
   if (isLoading) {
     return (
@@ -82,10 +83,13 @@ function ChatPage() {
       initialMessages={(history ?? []) as unknown as UIMessage[]}
       reminders={lembretes}
       onRefresh={() => {
-        queryClient.invalidateQueries({ queryKey: ["overview"] });
-        queryClient.invalidateQueries({ queryKey: ["transactions"] });
-        queryClient.invalidateQueries({ queryKey: ["goals"] });
-        queryClient.invalidateQueries({ queryKey: ["agenda"] });
+        queryClient.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics });
+        queryClient.invalidateQueries({ queryKey: queryKeys.transactions });
+        queryClient.invalidateQueries({ queryKey: queryKeys.goals });
+        queryClient.invalidateQueries({ queryKey: queryKeys.agenda });
+        queryClient.invalidateQueries({ queryKey: queryKeys.budgets });
+        queryClient.invalidateQueries({ queryKey: queryKeys.creditCards });
+        queryClient.invalidateQueries({ queryKey: queryKeys.cardInvoice });
       }}
     />
   );

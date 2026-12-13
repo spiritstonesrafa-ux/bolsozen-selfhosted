@@ -51,7 +51,7 @@ async function patchRecurring(
 ): Promise<RecurringOperation> {
   const result = await updateCommitment(supabase, row.id, patch);
   return result.ok
-    ? { status: "ok", row: result.compromisso as CommitmentRow }
+    ? { status: "ok", row: result.compromisso as unknown as CommitmentRow }
     : { status: "error", message: result.erro };
 }
 export function nextRecurringDate(day: number, frequency = "monthly"): string {

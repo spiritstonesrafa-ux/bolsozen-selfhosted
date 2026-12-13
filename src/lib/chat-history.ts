@@ -1,3 +1,5 @@
+import type { Json } from "@/integrations/supabase/types";
+
 export type PersistedChatMessage = {
   id: string;
   role: "user" | "assistant";
@@ -9,21 +11,22 @@ export type ChatHistoryMessage = {
   id: string;
   role: "user" | "assistant";
   parts: { type: string; text?: string }[];
-  metadata?: unknown;
+  metadata?: Json;
 };
 
 type PersistedChatContent =
-  | { parts: { type: string; text?: string }[]; metadata?: unknown }
-  | { type: string; text?: string }[];
+  { parts: { type: string; text?: string }[]; metadata?: Json } | { type: string; text?: string }[];
 
 function decodeContent(content: unknown): {
   parts: { type: string; text?: string }[];
-  metadata?: unknown;
+  metadata?: Json;
 } {
   if (Array.isArray(content)) return { parts: content as { type: string; text?: string }[] };
   if (content && typeof content === "object" && "parts" in content) {
     const persisted = content as Extract<PersistedChatContent, { parts: unknown }>;
-    return { parts: persisted.parts, metadata: persisted.metadata };
+    return persisted.metadata !== undefined
+      ? { parts: persisted.parts, metadata: persisted.metadata }
+      : { parts: persisted.parts };
   }
   return { parts: [] };
 }

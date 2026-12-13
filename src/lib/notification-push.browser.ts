@@ -27,11 +27,16 @@ export function getNotificationFeatureState(
   return "granted-not-subscribed";
 }
 
-export function urlBase64ToUint8Array(value: string): Uint8Array {
+export function urlBase64ToUint8Array(value: string): Uint8Array<ArrayBuffer> {
   const padding = "=".repeat((4 - (value.length % 4)) % 4);
   const base64 = (value + padding).replace(/-/g, "+").replace(/_/g, "/");
   const raw = window.atob(base64);
-  return Uint8Array.from(raw, (character) => character.charCodeAt(0));
+  const buffer = new ArrayBuffer(raw.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < raw.length; i += 1) {
+    bytes[i] = raw.charCodeAt(i);
+  }
+  return bytes;
 }
 
 export async function getReadyPushSubscription(): Promise<PushSubscription | null> {
@@ -53,12 +58,14 @@ export async function subscribeCurrentDevice(publicKey: string): Promise<PushSub
 
 export function serializePushSubscription(subscription: PushSubscription): ClientPushSubscription {
   const json = subscription.toJSON();
-  if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) {
+  const p256dh = json.keys?.["p256dh"];
+  const auth = json.keys?.["auth"];
+  if (!json.endpoint || !p256dh || !auth) {
     throw new Error("Não foi possível preparar a inscrição deste dispositivo.");
   }
   return {
     endpoint: json.endpoint,
-    keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
+    keys: { p256dh, auth },
     userAgent: navigator.userAgent,
   };
 }

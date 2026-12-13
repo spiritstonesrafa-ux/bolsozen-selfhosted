@@ -1,125 +1,13 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { monthRange, previousMonthRange } from "@/lib/finance.server";
 import { getLocalDateString, shiftCivilDate } from "@/lib/local-date";
-import { syncDueCommitments } from "@/lib/commitments.server";
 import { z } from "zod";
 import { latestChatMessages } from "@/lib/chat-history";
 import { listCreditCards } from "@/lib/credit-cards.server";
 
-export const getOverview = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
-    const { supabase, userId } = context;
-    // Gera automaticamente as cobranças recorrentes já vencidas ao abrir o app.
-    await syncDueCommitments(supabase, userId);
-    const current = monthRange();
-    const previous = previousMonthRange();
-
-    const [profileRes, monthRes, prevRes, goalsRes] = await Promise.all([
-      supabase.from("profiles").select("display_name, theme").eq("id", userId).maybeSingle(),
-      supabase
-        .from("transactions")
-        .select("kind, amount, category, description, occurred_at, id")
-        .gte("occurred_at", current.start)
-        .lte("occurred_at", current.end)
-        .order("occurred_at", { ascending: false }),
-      supabase
-        .from("transactions")
-        .select("kind, amount")
-        .gte("occurred_at", previous.start)
-        .lte("occurred_at", previous.end),
-      supabase.from("goals").select("*").order("created_at", { ascending: false }),
-    ]);
-
-    const rows = monthRes.data ?? [];
-    const income = rows
-      .filter((r) => r.kind === "income")
-      .reduce((sum, r) => sum + Number(r.amount), 0);
-    const expense = rows
-      .filter((r) => r.kind === "expense")
-      .reduce((sum, r) => sum + Number(r.amount), 0);
-
-    const prevRows = prevRes.data ?? [];
-    const prevExpense = prevRows
-      .filter((r) => r.kind === "expense")
-      .reduce((sum, r) => sum + Number(r.amount), 0);
-
-    const byCategory = new Map<string, number>();
-    for (const row of rows) {
-      if (row.kind !== "expense") continue;
-      byCategory.set(row.category, (byCategory.get(row.category) ?? 0) + Number(row.amount));
-    }
-
-    const todayISO = getLocalDateString();
-    const todayRows = rows.filter((r) => r.occurred_at === todayISO);
-    const today = {
-      income: todayRows
-        .filter((r) => r.kind === "income")
-        .reduce((sum, r) => sum + Number(r.amount), 0),
-      expense: todayRows
-        .filter((r) => r.kind === "expense")
-        .reduce((sum, r) => sum + Number(r.amount), 0),
-      count: todayRows.length,
-    };
-
-    return {
-      displayName: profileRes.data?.display_name ?? "Amigo",
-      theme: profileRes.data?.theme ?? "light",
-      income,
-      expense,
-      balance: income - expense,
-      today,
-
-      savings: Math.max(income - expense, 0),
-      prevExpense,
-      categories: [...byCategory.entries()]
-        .map(([name, value]) => ({ name, value }))
-        .sort((a, b) => b.value - a.value),
-      recent: rows.slice(0, 5),
-      goals: goalsRes.data ?? [],
-    };
-  });
-
-export const listTransactions = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) =>
-    z
-      .object({
-        range: z.enum(["today", "week", "month"]).default("month"),
-        search: z.string().default(""),
-      })
-      .parse(input),
-  )
-  .handler(async ({ data, context }) => {
-    const startISO =
-      data.range === "week"
-        ? shiftCivilDate(getLocalDateString(), -6)
-        : data.range === "month"
-          ? shiftCivilDate(getLocalDateString(), -29)
-          : getLocalDateString();
-
-    let query = context.supabase
-      .from("transactions")
-      .select("*")
-      .gte("occurred_at", startISO)
-      .order("occurred_at", { ascending: false })
-      .order("created_at", { ascending: false })
-      .limit(200);
-
-    if (data.search.trim()) {
-      const term = `%${data.search.trim()}%`;
-      query = query.or(`description.ilike.${term},category.ilike.${term}`);
-    }
-
-    const { data: rows, error } = await query;
-    if (error) throw new Error(error.message);
-    return rows ?? [];
-  });
-
 export const listFinancialHistory = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     z
       .object({
         range: z.enum(["today", "week", "month"]).default("month"),
@@ -162,18 +50,24 @@ export const listFinancialHistory = createServerFn({ method: "GET" })
       ...row,
       historyType: "transaction" as const,
     }));
-    const settlements = (settlementsResult.data ?? []).map((row) => ({
-      id: row.id,
-      historyType: "card_settlement" as const,
-      kind: "settlement" as const,
-      amount: row.amount,
-      card_id: row.card_id,
-      card_name: cardNames.get(row.card_id) ?? "Cartão",
-      billing_due_date: row.billing_due_date,
-      paid_at: row.paid_at,
-      description: `Pagamento da fatura ${cardNames.get(row.card_id) ?? "do cartão"}`,
-      category: "Pagamento de fatura",
-    }));
+    const settlements = (settlementsResult.data ?? [])
+      .map((row) => ({
+        id: row.id,
+        historyType: "card_settlement" as const,
+        kind: "settlement" as const,
+        amount: row.amount,
+        card_id: row.card_id,
+        card_name: cardNames.get(row.card_id) ?? "Cartão",
+        billing_due_date: row.billing_due_date,
+        paid_at: row.paid_at,
+        description: `Pagamento da fatura ${cardNames.get(row.card_id) ?? "do cartão"}`,
+        category: "Pagamento de fatura",
+      }))
+      .filter(
+        (row) =>
+          !term ||
+          `${row.description} ${row.category} ${row.card_name}`.toLocaleLowerCase().includes(term),
+      );
     return [...transactions, ...settlements].sort((a, b) => {
       const aDate = a.historyType === "transaction" ? `${a.occurred_at}T00:00:00` : a.paid_at;
       const bDate = b.historyType === "transaction" ? `${b.occurred_at}T00:00:00` : b.paid_at;
@@ -183,7 +77,7 @@ export const listFinancialHistory = createServerFn({ method: "GET" })
 
 export const deleteTransaction = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) => z.object({ id: z.string().uuid() }).parse(input))
+  .validator((input: unknown) => z.object({ id: z.string().uuid() }).parse(input))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase.from("transactions").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
@@ -204,7 +98,7 @@ export const listGoals = createServerFn({ method: "GET" })
 
 export const createGoal = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     z
       .object({ title: z.string().min(1).max(80), target_amount: z.number().positive() })
       .parse(input),
@@ -219,7 +113,7 @@ export const createGoal = createServerFn({ method: "POST" })
 
 export const addToGoal = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     z.object({ id: z.string().uuid(), amount: z.number() }).parse(input),
   )
   .handler(async ({ data, context }) => {
@@ -242,7 +136,7 @@ export const addToGoal = createServerFn({ method: "POST" })
 
 export const deleteGoal = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) => z.object({ id: z.string().uuid() }).parse(input))
+  .validator((input: unknown) => z.object({ id: z.string().uuid() }).parse(input))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase.from("goals").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
@@ -262,7 +156,7 @@ export const getProfile = createServerFn({ method: "GET" })
 
 export const updateProfile = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     z
       .object({
         display_name: z.string().min(1).max(40).optional(),
@@ -308,7 +202,18 @@ export const getChatHistory = createServerFn({ method: "GET" })
 export const exportBackup = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
-    const [transactions, goals, profile] = await Promise.all([
+    const [
+      transactions,
+      goals,
+      profile,
+      commitments,
+      creditCards,
+      cardBudgets,
+      categoryBudgets,
+      cardSettlements,
+      cashBalanceSettings,
+      notificationPreferences,
+    ] = await Promise.all([
       context.supabase.from("transactions").select("*").order("occurred_at"),
       context.supabase.from("goals").select("*"),
       context.supabase
@@ -316,11 +221,49 @@ export const exportBackup = createServerFn({ method: "GET" })
         .select("display_name, theme")
         .eq("id", context.userId)
         .maybeSingle(),
+      context.supabase.from("commitments").select("*").order("created_at"),
+      context.supabase.from("credit_cards").select("*").order("created_at"),
+      context.supabase.from("card_budgets").select("*").order("period_start"),
+      context.supabase.from("category_budgets").select("*").order("period_start"),
+      context.supabase.from("card_settlements").select("*").order("paid_at"),
+      context.supabase
+        .from("cash_balance_settings")
+        .select("opening_balance, activated_at, created_at, updated_at")
+        .eq("user_id", context.userId)
+        .maybeSingle(),
+      context.supabase
+        .from("notification_preferences")
+        .select("daily_reminder_enabled, daily_reminder_time, timezone, created_at, updated_at")
+        .eq("user_id", context.userId)
+        .maybeSingle(),
     ]);
+
+    for (const res of [
+      transactions,
+      goals,
+      profile,
+      commitments,
+      creditCards,
+      cardBudgets,
+      categoryBudgets,
+      cardSettlements,
+      cashBalanceSettings,
+      notificationPreferences,
+    ]) {
+      if (res.error) throw new Error(res.error.message);
+    }
+
     return {
       exported_at: new Date().toISOString(),
       profile: profile.data ?? null,
       transactions: transactions.data ?? [],
       goals: goals.data ?? [],
+      commitments: commitments.data ?? [],
+      credit_cards: creditCards.data ?? [],
+      card_budgets: cardBudgets.data ?? [],
+      category_budgets: categoryBudgets.data ?? [],
+      card_settlements: cardSettlements.data ?? [],
+      cash_balance_settings: cashBalanceSettings.data ?? null,
+      notification_preferences: notificationPreferences.data ?? null,
     };
   });

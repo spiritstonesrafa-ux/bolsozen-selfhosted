@@ -145,13 +145,19 @@ async function checkpoint(day: number, expected: Record<string, unknown>): Promi
     "transactions",
     "id,user_id,kind,amount,category,description,occurred_at,payment_method,card_id",
   );
-  const settlements = await rows<Row>("card_settlements", "id,user_id,amount,card_id,billing_due_date");
+  const settlements = await rows<Row>(
+    "card_settlements",
+    "id,user_id,amount,card_id,billing_due_date",
+  );
   const commitments = await rows<Row>(
     "commitments",
     "id,user_id,description,amount,frequency,due_day,commitment_type",
   );
   const goals = await rows<Row>("goals", "id,user_id,title,target_amount,saved_amount");
-  const budgets = await rows<Row>("category_budgets", "id,user_id,category,limit_amount,period_start");
+  const budgets = await rows<Row>(
+    "category_budgets",
+    "id,user_id,category,limit_amount,period_start",
+  );
   for (const collection of [transactions, settlements, commitments, goals, budgets])
     for (const row of collection) expect(row.user_id).toBe(auth.userId);
 
@@ -171,14 +177,16 @@ async function checkpoint(day: number, expected: Record<string, unknown>): Promi
       card_id,
       billing_due_date,
     })),
-    commitments: commitments.map(({ id, description, amount, frequency, due_day, commitment_type }) => ({
-      id,
-      description,
-      amount,
-      frequency,
-      due_day,
-      commitment_type,
-    })),
+    commitments: commitments.map(
+      ({ id, description, amount, frequency, due_day, commitment_type }) => ({
+        id,
+        description,
+        amount,
+        frequency,
+        due_day,
+        commitment_type,
+      }),
+    ),
     goals,
     budgets,
     expected,
@@ -201,10 +209,7 @@ async function transactionTotals(): Promise<{
   count: number;
   settlements: number;
 }> {
-  const transactions = await rows<Row>(
-    "transactions",
-    "id,kind,amount,payment_method",
-  );
+  const transactions = await rows<Row>("transactions", "id,kind,amount,payment_method");
   const baselineTransactionIds = baselineIds.get("transactions") ?? new Set<string>();
   const runTransactions = transactions.filter((row) => !baselineTransactionIds.has(row.id));
   const income = runTransactions
@@ -214,9 +219,12 @@ async function transactionTotals(): Promise<{
   const expense = expenses.reduce((sum, row) => sum + Number(row.amount), 0);
   const settlementRows = await rows<Row>("card_settlements", "id,amount");
   const settlements = settlementRows.reduce((sum, row) => sum + Number(row.amount), 0);
-  const cash = income - expenses
-    .filter((row) => row.payment_method !== "credit_card")
-    .reduce((sum, row) => sum + Number(row.amount), 0) - settlements;
+  const cash =
+    income -
+    expenses
+      .filter((row) => row.payment_method !== "credit_card")
+      .reduce((sum, row) => sum + Number(row.amount), 0) -
+    settlements;
   return { income, expense, cash, count: transactions.length, settlements };
 }
 
@@ -330,7 +338,8 @@ test("Phase 30 — Dia 3: compra no crédito", async () => {
     "id,kind,amount,payment_method,card_id,description,occurred_at",
   );
   const purchase = transactions.find(
-    (row) => Number(row.amount) === 300 && row.kind === "expense" && row.payment_method === "credit_card",
+    (row) =>
+      Number(row.amount) === 300 && row.kind === "expense" && row.payment_method === "credit_card",
   );
   expect(purchase).toBeTruthy();
   expect(purchase?.card_id).toBeTruthy();
@@ -338,7 +347,9 @@ test("Phase 30 — Dia 3: compra no crédito", async () => {
   await expect(send("Quanto vai vir minha fatura do Nubank?")).resolves.toMatch(
     /fatura|300|Nubank|pagamento/i,
   );
-  expect(delta(beforeQuery.get("transactions")!, (await captureIds()).get("transactions")!)).toHaveLength(0);
+  expect(
+    delta(beforeQuery.get("transactions")!, (await captureIds()).get("transactions")!),
+  ).toHaveLength(0);
   const totals = await transactionTotals();
   expect(totals.cash).toBe(2680);
   expect(totals.expense).toBe(620);
@@ -350,26 +361,30 @@ test("Phase 30 — Dia 3: compra no crédito", async () => {
 
 test("Phase 30 — Dia 4: parcelamento, orçamento e meta", async () => {
   const before = await captureIds();
-  await expect(send("Comprei uma televisão de 600 reais em 6 parcelas em 17 de agosto de 2026")).resolves.toMatch(
-    /como|qual|pag|600|parcela|gasto/i,
+  await expect(
+    send("Comprei uma televisão de 600 reais em 6 parcelas em 17 de agosto de 2026"),
+  ).resolves.toMatch(/como|qual|pag|600|parcela|gasto/i);
+  await expect(send("Foi no cartão XP")).resolves.toMatch(
+    /600|6|parcela|XP|cartão|cartao|registr/i,
   );
-  await expect(send("Foi no cartão XP")).resolves.toMatch(/600|6|parcela|XP|cartão|cartao|registr/i);
   registerDelta(before, await captureIds());
   const installmentRows = await rows<Row>(
     "transactions",
     "id,amount,installment_total,installment_total_amount,payment_method,card_id,commitment_id",
   );
-  expect(installmentRows.some(
-    (row) =>
-      Number(row.amount) === 100 &&
-      Number(row.installment_total) === 6 &&
-      Number(row.installment_total_amount) === 600 &&
-      row.payment_method === "credit_card" &&
-      Boolean(row.card_id),
-  )).toBe(true);
-  await expect(send("Defina um orçamento de 500 reais para Mercado em agosto de 2026")).resolves.toMatch(
-    /orçamento|orcamento|500|Mercado/i,
-  );
+  expect(
+    installmentRows.some(
+      (row) =>
+        Number(row.amount) === 100 &&
+        Number(row.installment_total) === 6 &&
+        Number(row.installment_total_amount) === 600 &&
+        row.payment_method === "credit_card" &&
+        Boolean(row.card_id),
+    ),
+  ).toBe(true);
+  await expect(
+    send("Defina um orçamento de 500 reais para Mercado em agosto de 2026"),
+  ).resolves.toMatch(/orçamento|orcamento|500|Mercado/i);
   await expect(send("Crie uma meta de 1000 reais para as férias longas")).resolves.toMatch(
     /meta|férias|ferias|1000|longas/i,
   );
@@ -385,7 +400,11 @@ test("Phase 30 — Dia 4: parcelamento, orçamento e meta", async () => {
   const totals = await transactionTotals();
   expect(totals.cash).toBe(2680);
   const goalBudgets = await rows<Row>("category_budgets", "id,category,limit_amount,period_start");
-  expect(goalBudgets.some((row) => /mercado/i.test(String(row.category)) && Number(row.limit_amount) === 500)).toBe(true);
+  expect(
+    goalBudgets.some(
+      (row) => /mercado/i.test(String(row.category)) && Number(row.limit_amount) === 500,
+    ),
+  ).toBe(true);
   await page.goto("/metas");
   await expect(page.locator("body")).toContainText(/Férias|Phase30|meta/i);
   await page.goto("/orcamentos");
@@ -416,7 +435,9 @@ test("Phase 30 — Dia 5: conversa, correção e cancelamento", async () => {
   const correctedRow = corrected.find((row) => row.id === originalId);
   expect(correctedRow).toMatchObject({ id: originalId, amount: 45, payment_method: "pix" });
   expect(corrected.filter((row) => row.id === originalId)).toHaveLength(1);
-  await expect(send("Gastei 70 reais sem informar como paguei")).resolves.toMatch(/pag|como|meio|70/i);
+  await expect(send("Gastei 70 reais sem informar como paguei")).resolves.toMatch(
+    /pag|como|meio|70/i,
+  );
   await expect(send("Esquece isso")).resolves.toMatch(/cancel|esquec|pend|não|nao/i);
   await page.goto("/historico");
   await expect(page.getByLabel("Buscar no histórico")).toBeVisible();
@@ -428,15 +449,26 @@ test("Phase 30 — Dia 5: conversa, correção e cancelamento", async () => {
   const totals = await transactionTotals();
   expect(totals.cash).toBe(2635);
   expect(totals.expense).toBe(765);
-  await checkpoint(5, { cash: 2635, cashExpenses: 365, expenseTotal: 765, correctedTransactionId: originalId, pending: 0 });
+  await checkpoint(5, {
+    cash: 2635,
+    cashExpenses: 365,
+    expenseTotal: 765,
+    correctedTransactionId: originalId,
+    pending: 0,
+  });
   await assertNoPendingOrDeliveries();
 });
 
 test("Phase 30 — Dia 6: pagamento parcial e overpayment", async () => {
   const before = await captureIds();
-  const beforeSettlements = await rows<Row>("card_settlements", "id,amount,card_id,billing_due_date");
+  const beforeSettlements = await rows<Row>(
+    "card_settlements",
+    "id,amount,card_id,billing_due_date",
+  );
   await expect(send("Quanto está a fatura do Nubank?")).resolves.toMatch(/fatura|Nubank|300|pag/i);
-  await expect(send("Paguei 100 reais da fatura do Nubank")).resolves.toMatch(/100|fatura|confirma|pag/i);
+  await expect(send("Paguei 100 reais da fatura do Nubank")).resolves.toMatch(
+    /100|fatura|confirma|pag/i,
+  );
   await expect(send("sim")).resolves.toMatch(/100|fatura|pag|registr/i);
   const afterPartial = await rows<Row>("card_settlements", "id,amount,card_id,billing_due_date");
   expect(afterPartial.length).toBe(beforeSettlements.length + 1);
@@ -448,7 +480,10 @@ test("Phase 30 — Dia 6: pagamento parcial e overpayment", async () => {
   await expect(send("Paguei 1000 reais da fatura do Nubank")).resolves.toMatch(
     /não|nao|excede|restante|fatura|bloque|maior/i,
   );
-  const afterOverpayment = await rows<Row>("card_settlements", "id,amount,card_id,billing_due_date");
+  const afterOverpayment = await rows<Row>(
+    "card_settlements",
+    "id,amount,card_id,billing_due_date",
+  );
   expect(afterOverpayment).toHaveLength(settlementCountBeforeOverpayment);
   const afterOverpaymentTotals = await transactionTotals();
   expect(afterOverpaymentTotals.cash).toBe(2535);
@@ -460,10 +495,18 @@ test("Phase 30 — Dia 6: pagamento parcial e overpayment", async () => {
 
 test("Phase 30 — Dia 7A: pagar restante e consolidar", async () => {
   const before = await captureIds();
-  const beforeSettlements = await rows<Row>("card_settlements", "id,amount,card_id,billing_due_date");
-  await expect(send("Paguei o restante da fatura do Nubank")).resolves.toMatch(/confirma|restante|fatura|pag/i);
+  const beforeSettlements = await rows<Row>(
+    "card_settlements",
+    "id,amount,card_id,billing_due_date",
+  );
+  await expect(send("Paguei o restante da fatura do Nubank")).resolves.toMatch(
+    /confirma|restante|fatura|pag/i,
+  );
   await expect(send("sim")).resolves.toMatch(/pago|registr|fatura|restante|Nubank/i);
-  const afterSettlements = await rows<Row>("card_settlements", "id,amount,card_id,billing_due_date");
+  const afterSettlements = await rows<Row>(
+    "card_settlements",
+    "id,amount,card_id,billing_due_date",
+  );
   expect(afterSettlements.length).toBeGreaterThan(beforeSettlements.length);
   const totalPaid = afterSettlements.reduce((sum, row) => sum + Number(row.amount), 0);
   expect(totalPaid).toBeGreaterThanOrEqual(300);
@@ -486,8 +529,15 @@ test("Phase 30 — Dia 7B: meta, recorrência, telas e resumo", async () => {
   const goals = await rows<Row>("goals", "id,title,target_amount,saved_amount");
   const phaseGoal = goals.find((row) => /férias longas|ferias longas/i.test(String(row.title)));
   expect(phaseGoal).toMatchObject({ target_amount: 1000, saved_amount: 300 });
-  const commitments = await rows<Row>("commitments", "id,description,amount,due_day,frequency,commitment_type");
-  expect(commitments.some((row) => /internet/i.test(String(row.description)) && Number(row.amount) === 80)).toBe(true);
+  const commitments = await rows<Row>(
+    "commitments",
+    "id,description,amount,due_day,frequency,commitment_type",
+  );
+  expect(
+    commitments.some(
+      (row) => /internet/i.test(String(row.description)) && Number(row.amount) === 80,
+    ),
+  ).toBe(true);
   for (const route of ["/dashboard", "/historico", "/cartoes", "/metas", "/agenda"]) {
     await page.goto(route);
     await expect(page.locator("body")).not.toContainText(/Erro interno|falha ao carregar/i);
@@ -502,7 +552,9 @@ test("Phase 30 — Dia 7B: meta, recorrência, telas e resumo", async () => {
 test.afterAll(async () => {
   try {
     const after = await snapshot(auth);
-    console.info(`PHASE30_STATE_ACCUMULATED=${canonicalHash(after) !== baselineHash ? "YES" : "NO"}`);
+    console.info(
+      `PHASE30_STATE_ACCUMULATED=${canonicalHash(after) !== baselineHash ? "YES" : "NO"}`,
+    );
     registerDelta(baselineIds, await captureIds());
     console.info(`PHASE30_LEDGER_DAYS=${daySnapshots.length}`);
     console.info(`PHASE30_OWNED_RESOURCES=${run.pending().length}`);
@@ -519,8 +571,7 @@ test.afterAll(async () => {
     const finalSnapshot = await snapshot(auth);
     expect(canonicalHash(finalSnapshot)).toBe(baselineHash);
     const finalIds = await captureIds();
-    for (const table of trackedTables)
-      expect(finalIds.get(table)).toEqual(baselineIds.get(table));
+    for (const table of trackedTables) expect(finalIds.get(table)).toEqual(baselineIds.get(table));
     const cards = await readOwnedCards(auth);
     expect(cards).toHaveLength(3);
     const deliveries = await rows<Row>("notification_deliveries", "id,user_id");

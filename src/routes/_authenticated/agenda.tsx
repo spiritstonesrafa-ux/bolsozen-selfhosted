@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { CategoryIcon } from "@/lib/category-icons";
 import { formatDate, formatMoney } from "@/lib/format";
+import { queryKeys } from "@/lib/query-keys";
 import {
   deactivateRecurringCommitment,
   getAgenda,
@@ -117,15 +118,18 @@ function AgendaPage() {
     dia: number | null;
   } | null>(null);
 
-  const { data, isLoading } = useQuery({ queryKey: ["agenda"], queryFn: () => fetchAgenda() });
+  const { data, isLoading } = useQuery({
+    queryKey: queryKeys.agenda,
+    queryFn: () => fetchAgenda(),
+  });
 
   const payMutation = useMutation({
     mutationFn: (id: string) => pay({ data: { id } }),
     onSuccess: (result) => {
       if (result.concluido) toast.success("Parcelamento quitado! 🎉");
       else toast.success("Pagamento registrado ✓");
-      for (const key of ["agenda", "overview", "transactions"]) {
-        queryClient.invalidateQueries({ queryKey: [key] });
+      for (const key of [queryKeys.agenda, queryKeys.dashboardAnalytics, queryKeys.transactions]) {
+        queryClient.invalidateQueries({ queryKey: key });
       }
     },
     onError: () => toast.error("Não consegui registrar esse pagamento agora."),
@@ -136,8 +140,8 @@ function AgendaPage() {
     onSuccess: () => {
       toast.success("Recorr\u00eancia removida.");
       setRecurringToDelete(null);
-      for (const key of ["agenda", "overview"]) {
-        queryClient.invalidateQueries({ queryKey: [key] });
+      for (const key of [queryKeys.agenda, queryKeys.dashboardAnalytics]) {
+        queryClient.invalidateQueries({ queryKey: key });
       }
     },
     onError: () => toast.error("Não consegui remover essa recorrência agora."),

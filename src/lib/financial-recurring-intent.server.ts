@@ -167,12 +167,11 @@ export async function routeRecurringIntent({
   if (NEXT_DUE.test(folded) && context) {
     const term = reference(text);
     const result = await resolveRecurring(supabase, term);
-    const failure = resolutionMessage(result, term);
-    if (failure)
+    if (result.status !== "resolved")
       return direct(
         "query_next_recurring_due",
         result.status === "ambiguous" ? "ambiguous" : "not_found",
-        failure,
+        resolutionMessage(result, term) ?? "",
       );
     const next = recurringNextDate(result.row);
     return direct(
@@ -217,12 +216,11 @@ export async function routeRecurringIntent({
   if (!operation) return null;
   const term = reference(text);
   const result = await resolveRecurring(supabase, term);
-  const failure = resolutionMessage(result, term);
-  if (failure)
+  if (result.status !== "resolved")
     return direct(
       intentFor(operation),
       result.status === "ambiguous" ? "ambiguous" : "not_found",
-      failure,
+      resolutionMessage(result, term) ?? "",
     );
   const row = result.row;
   if (operation === "amount") {

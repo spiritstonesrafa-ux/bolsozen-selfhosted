@@ -4,10 +4,21 @@ import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { Search, Trash2, TrendingUp, Wallet } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { deleteTransaction, listFinancialHistory } from "@/lib/finance.functions";
 import { formatDate, formatMoney } from "@/lib/format";
+import { queryKeys } from "@/lib/query-keys";
 import { CategoryIcon } from "@/lib/category-icons";
 import { toast } from "sonner";
 
@@ -37,24 +48,36 @@ const RANGES = [
 function History() {
   const [range, setRange] = useState<"today" | "week" | "month">("month");
   const [search, setSearch] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<{
+    id: string;
+    description: string;
+    amount: number;
+  } | null>(null);
   const queryClient = useQueryClient();
 
   const fetchTransactions = useServerFn(listFinancialHistory);
   const removeTransaction = useServerFn(deleteTransaction);
 
   const { data, isLoading } = useQuery({
-    queryKey: ["transactions", range, search],
+    queryKey: [...queryKeys.transactions, range, search],
     queryFn: () => fetchTransactions({ data: { range, search } }),
   });
 
   const remove = useMutation({
     mutationFn: (id: string) => removeTransaction({ data: { id } }),
     onSuccess: () => {
+      setPendingDelete(null);
       toast.success("Registro apagado");
-      queryClient.invalidateQueries({ queryKey: ["transactions"] });
-      queryClient.invalidateQueries({ queryKey: ["overview"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.transactions });
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics });
+      queryClient.invalidateQueries({ queryKey: queryKeys.budgets });
+      queryClient.invalidateQueries({ queryKey: queryKeys.creditCards });
+      queryClient.invalidateQueries({ queryKey: queryKeys.cardInvoice });
     },
-    onError: () => toast.error("Não consegui apagar agora."),
+    onError: () => {
+      setPendingDelete(null);
+      toast.error("Não consegui apagar agora.");
+    },
   });
 
   const total = (data ?? []).reduce((sum, item) => {
@@ -172,7 +195,14 @@ function History() {
                 <Button
                   type="button"
                   aria-label={`Apagar ${item.description}`}
-                  onClick={() => remove.mutate(item.id)}
+                  onClick={() =>
+                    setPendingDelete({
+                      id: item.id,
+                      description: item.description,
+                      amount: Number(item.amount),
+                    })
+                  }
+                  disabled={remove.isPending}
                   variant="ghost"
                   size="icon"
                   className="shrink-0 rounded-xl text-muted-foreground hover:text-destructive"
@@ -184,6 +214,35 @@ function History() {
           )
         )}
       </ul>
+      <AlertDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !remove.isPending) setPendingDelete(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Apagar lançamento?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingDelete
+                ? `Tem certeza que deseja apagar "${pendingDelete.description}" (${formatMoney(pendingDelete.amount)})? Essa ação não pode ser desfeita.`
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={remove.isPending}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={!pendingDelete || remove.isPending}
+              onClick={() => {
+                if (pendingDelete) remove.mutate(pendingDelete.id);
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {remove.isPending ? "Apagando..." : "Apagar"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </AppShell>
   );
 }

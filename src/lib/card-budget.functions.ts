@@ -63,7 +63,7 @@ export const getCardBudgetsPageData = createServerFn({ method: "GET" })
 
 export const createCard = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     z
       .object({ name: cardName, limitAmount: money.nullable().optional(), ...optionalCycle })
       .parse(input),
@@ -95,21 +95,21 @@ export const createCard = createServerFn({ method: "POST" })
 
 export const renameCard = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) => z.object({ id: cardId, name: cardName }).parse(input))
+  .validator((input: unknown) => z.object({ id: cardId, name: cardName }).parse(input))
   .handler(({ data, context }) =>
     renameCreditCard(context.supabase, context.userId, data.id, { name: data.name }),
   );
 
 export const setCardActive = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) => z.object({ id: cardId, active: z.boolean() }).parse(input))
+  .validator((input: unknown) => z.object({ id: cardId, active: z.boolean() }).parse(input))
   .handler(({ data, context }) =>
     setCreditCardActive(context.supabase, context.userId, data.id, data.active),
   );
 
 export const saveCardBudget = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) => z.object({ cardId, limitAmount: money }).parse(input))
+  .validator((input: unknown) => z.object({ cardId, limitAmount: money }).parse(input))
   .handler(({ data, context }) =>
     upsertCardBudget(context.supabase, context.userId, {
       cardId: data.cardId,
@@ -120,5 +120,5 @@ export const saveCardBudget = createServerFn({ method: "POST" })
 
 export const removeCardBudget = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) => z.object({ id: cardId }).parse(input))
+  .validator((input: unknown) => z.object({ id: cardId }).parse(input))
   .handler(({ data, context }) => deleteCardBudget(context.supabase, context.userId, data.id));

@@ -235,10 +235,7 @@ export const Route = createFileRoute("/api/chat")({
               persistAssistantMessage,
             );
           }
-          const pendingExpense = findPendingExpenseClarification(
-            conversationText(uiMessages),
-            userText,
-          );
+          const pendingExpense = findPendingExpenseClarification(messagesForRouting, userText);
           if (pendingExpense?.kind === "cancelled") {
             return deterministicResponse(
               uiMessages,
@@ -246,10 +243,7 @@ export const Route = createFileRoute("/api/chat")({
               persistAssistantMessage,
             );
           }
-          const pendingRecurring = findPendingRecurringClarification(
-            conversationText(uiMessages),
-            userText,
-          );
+          const pendingRecurring = findPendingRecurringClarification(messagesForRouting, userText);
           if (pendingRecurring?.kind === "cancelled") {
             return deterministicResponse(
               uiMessages,
@@ -309,7 +303,20 @@ export const Route = createFileRoute("/api/chat")({
           }
           console.info("[AI_FALLBACK] reason=router_unhandled");
         }
-        if (isAiDisabled()) {
+        let aiDisabled = true;
+        try {
+          aiDisabled = isAiDisabled();
+        } catch (error) {
+          console.error(
+            "[AI_CONFIG_ERROR] type=" + (error instanceof Error ? error.name : "unknown"),
+          );
+          return deterministicResponse(
+            uiMessages,
+            "Não consegui configurar o assistente de IA neste ambiente. Ainda posso registrar gastos, receitas, metas, parcelamentos, recorrências e responder consultas financeiras simples.",
+            persistAssistantMessage,
+          );
+        }
+        if (aiDisabled) {
           console.info("[AI_DISABLED] reason=router_unhandled");
           return deterministicResponse(
             uiMessages,
@@ -819,18 +826,19 @@ export const Route = createFileRoute("/api/chat")({
                 );
                 if (cards.length !== 1)
                   return { ok: false, erro: "Cartão não encontrado entre os cartões ativos." };
-                const category = financialCategorySchema.parse(input.category);
+                const category = financialCategorySchema.safeParse(input.category);
+                if (!category.success) return { ok: false, erro: "Categoria inválida." };
                 const gasto = await getCardCategorySpend(
                   supabase,
                   user.id,
                   cards[0]!.id,
-                  category,
+                  category.data,
                   monthRange().start,
                 );
                 return {
                   ok: true,
                   cartao: cards[0]!.name,
-                  categoria: category,
+                  categoria: category.data,
                   gasto,
                   somente_leitura: true,
                 };
@@ -911,13 +919,20 @@ export const Route = createFileRoute("/api/chat")({
               description: "Adiciona um valor guardado em uma meta existente, usando o id da meta.",
               inputSchema: z.object({ goal_id: z.string(), amount: z.number() }),
               execute: async (input) => {
-                const goal = (goals ?? []).find((g) => g.id === input.goal_id);
+                const { data: goal, error: readError } = await supabase
+                  .from("goals")
+                  .select("id, target_amount, saved_amount")
+                  .eq("id", input.goal_id)
+                  .eq("user_id", user.id)
+                  .maybeSingle();
+                if (readError) return { ok: false, erro: readError.message };
                 if (!goal) return { ok: false, erro: "Meta não encontrada" };
                 const saved = Math.max(0, Number(goal.saved_amount) + input.amount);
                 const { error } = await supabase
                   .from("goals")
                   .update({ saved_amount: saved, completed: saved >= Number(goal.target_amount) })
-                  .eq("id", goal.id);
+                  .eq("id", goal.id)
+                  .eq("user_id", user.id);
                 if (error) return { ok: false, erro: error.message };
                 return { ok: true, guardado: saved, alvo: Number(goal.target_amount) };
               },

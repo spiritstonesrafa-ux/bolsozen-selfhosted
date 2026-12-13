@@ -22,6 +22,7 @@ import {
 import { assertActiveOwnedCreditCard } from "@/lib/credit-cards.server";
 import { resolveBillingSnapshot } from "@/lib/billing-snapshot.server";
 import { assertPostCutoverCashMovement } from "@/lib/cash-balance.server";
+import { sanitizePostgrestSearchTerm } from "@/lib/postgrest-search.server";
 
 /**
  * Compromissos Financeiros — arquitetura unificada para:
@@ -200,7 +201,7 @@ export async function listCommitments(
 
   if (options.onlyActive !== false) query = query.eq("active", true);
 
-  const term = (options.term ?? "").trim();
+  const term = sanitizePostgrestSearchTerm(options.term ?? "");
   if (term) {
     const like = `%${term}%`;
     query = query.or(`description.ilike.${like},category.ilike.${like}`);

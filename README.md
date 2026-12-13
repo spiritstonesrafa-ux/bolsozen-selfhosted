@@ -148,13 +148,12 @@ A suíte cobre, entre outros pontos, criação e edição de lançamentos, escla
 ### Desenvolvimento
 
 ```bash
-https://github.com/spiritstonesrafa-ux/bolsozen-selfhosted
+git clone https://github.com/spiritstonesrafa-ux/bolsozen-selfhosted.git
+cd bolsozen-selfhosted
 npm ci
 cp .env.example .env
 npm run dev
 ```
-
-> A URL pública de clone será adicionada após a criação e aprovação do repositório.
 
 Preencha o `.env` com as variáveis do seu ambiente Supabase. Não versione chaves, tokens ou arquivos `.env`.
 
@@ -176,10 +175,11 @@ Detalhes operacionais de publicação, proxy reverso, HTTPS, backup e rollback f
 | `npm run dev`      | Inicia o ambiente de desenvolvimento.      |
 | `npm run build`    | Gera o build de produção.                  |
 | `npm run start`    | Executa o servidor Node gerado pelo Nitro. |
-| `npm run lint`     | Executa a análise estática com ESLint.     |
-| `npm run format`   | Formata o projeto com Prettier.            |
-| `npx vitest run`   | Executa a suíte de testes unitários.       |
-| `npm run test:e2e` | Executa a suíte Playwright.                |
+| `npm run lint`      | Executa a análise estática com ESLint.     |
+| `npm run typecheck` | Executa a verificação de tipos TypeScript. |
+| `npm run format`    | Formata o projeto com Prettier.            |
+| `npm test`          | Executa a suíte completa de testes Vitest. |
+| `npm run test:e2e`  | Executa a suíte Playwright.                |
 
 ## Estrutura conceitual
 

@@ -124,7 +124,14 @@ function pointResult(
   confirmation: string,
   dayOfMonth?: number,
 ): NaturalDateResult {
-  return { kind: "point", safe: true, expression, date, confirmation, dayOfMonth };
+  return {
+    kind: "point",
+    safe: true,
+    expression,
+    date,
+    confirmation,
+    ...(dayOfMonth !== undefined ? { dayOfMonth } : {}),
+  };
 }
 
 export function parseNaturalDate(text: string, baseDate = civilDateAsDate()): NaturalDateResult {
@@ -180,7 +187,7 @@ export function parseNaturalDate(text: string, baseDate = civilDateAsDate()): Na
       folded,
     );
   if (weekday) {
-    const target = WEEKDAYS[weekday[1]]!;
+    const target = WEEKDAYS[weekday[1]!]!;
     const distance = (civilDayOfWeek(civilBaseDate(baseDate)) - target + 7) % 7;
     const date = shiftCivilDate(civilBaseDate(baseDate), -distance);
     const expression = originalExpression(text, weekday.index, weekday[0].length);
@@ -192,7 +199,7 @@ export function parseNaturalDate(text: string, baseDate = civilDateAsDate()): Na
       folded,
     );
   if (namedMonth) {
-    const month = MONTHS[namedMonth[1]!];
+    const month = MONTHS[namedMonth[1]!]!;
     const year = namedMonth[2] ? Number(namedMonth[2]) : baseDate.getUTCFullYear();
     const expression = originalExpression(text, namedMonth.index, namedMonth[0].length);
     const start = dateFromParts(year, month, 1);

@@ -24,8 +24,10 @@ import {
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { CardInvoiceCharge, CardInvoiceReadModel } from "@/lib/card-invoice-read-model.server";
-import { cardInvoiceRequestSchema } from "@/lib/card-invoice-read-model.server";
+import { cardInvoiceRequestSchema } from "@/lib/card-invoice-schema";
 import { getCardInvoice } from "@/lib/card-invoice.functions";
+import { PAYMENT_METHOD_LABELS } from "@/lib/payment-methods";
+import { queryKeys } from "@/lib/query-keys";
 import {
   classifyInvoiceError,
   formatInstallmentLabel,
@@ -50,7 +52,7 @@ function CardInvoicePage() {
   const [selectedCharge, setSelectedCharge] = useState<CardInvoiceCharge | null>(null);
   const request = cardInvoiceRequestSchema.safeParse({ cardId, billingDueDate });
   const query = useQuery({
-    queryKey: ["card-invoice", cardId, billingDueDate],
+    queryKey: [...queryKeys.cardInvoice, cardId, billingDueDate],
     enabled: request.success,
     queryFn: () =>
       fetchInvoice({ data: request.success ? request.data : { cardId, billingDueDate } }),
@@ -166,9 +168,9 @@ function InvoiceContent({
               <CreditCard className="h-6 w-6" aria-hidden="true" />
             </span>
             <div className="min-w-0">
-              <h1 id="invoice-heading" className="text-xl font-semibold">
+              <h2 id="invoice-heading" className="text-xl font-semibold">
                 Fatura do cartão {invoice.card.name}
-              </h1>
+              </h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 Fecha em{" "}
                 {formatDate(invoice.cycle.billingClosingDate ?? invoice.cycle.billingDueDate)}
@@ -400,7 +402,10 @@ function ChargeDetail({
               <DetailRow label="Categoria" value={charge.category} />
               <DetailRow label="Data" value={formatDate(charge.occurredAt)} />
               <DetailRow label="Cartão" value={cardName} />
-              <DetailRow label="Método de pagamento" value={charge.paymentMethod} />
+              <DetailRow
+                label="Método de pagamento"
+                value={PAYMENT_METHOD_LABELS[charge.paymentMethod] ?? charge.paymentMethod}
+              />
               <DetailRow label="Fechamento" value={formatDate(charge.billingClosingDate)} />
               <DetailRow label="Vencimento" value={formatDate(charge.billingDueDate)} />
               {charge.installment ? (

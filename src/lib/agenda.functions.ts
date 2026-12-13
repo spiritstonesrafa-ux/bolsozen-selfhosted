@@ -153,7 +153,7 @@ export const getAgenda = createServerFn({ method: "GET" })
 
 export const payCommitment = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) =>
+  .validator((input: unknown) =>
     z.object({ id: z.string().uuid(), date: z.string().optional() }).parse(input),
   )
   .handler(async ({ data, context }) => {

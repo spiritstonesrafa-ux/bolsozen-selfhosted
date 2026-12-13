@@ -27,6 +27,7 @@ import { Input } from "@/components/ui/input";
 import { exportBackup, getProfile, updateProfile } from "@/lib/finance.functions";
 import { supabase } from "@/integrations/supabase/client";
 import { getBrowserNotificationTimeZone } from "@/lib/notification-validation";
+import { queryKeys } from "@/lib/query-keys";
 
 export const Route = createFileRoute("/_authenticated/perfil")({
   head: () => ({
@@ -58,6 +59,7 @@ function Profile() {
   const [reminderLoading, setReminderLoading] = useState(true);
   const [reminderBusy, setReminderBusy] = useState(false);
   const [reminderMessage, setReminderMessage] = useState("");
+  const [exporting, setExporting] = useState(false);
 
   const fetchProfile = useServerFn(getProfile);
   const saveProfile = useServerFn(updateProfile);
@@ -70,7 +72,7 @@ function Profile() {
   const fetchReminderPreferences = useServerFn(getNotificationPreferences);
   const saveReminderPreferences = useServerFn(upsertNotificationPreferences);
 
-  const { data } = useQuery({ queryKey: ["profile"], queryFn: () => fetchProfile() });
+  const { data } = useQuery({ queryKey: queryKeys.profile, queryFn: () => fetchProfile() });
 
   useEffect(() => {
     if (data?.display_name) setName(data.display_name);
@@ -80,8 +82,8 @@ function Profile() {
     mutationFn: (patch: { display_name?: string; theme?: "light" | "dark" }) =>
       saveProfile({ data: patch }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["profile"] });
-      queryClient.invalidateQueries({ queryKey: ["overview"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.profile });
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics });
       toast.success("Tudo certo!");
     },
     onError: () => toast.error("Não consegui salvar agora."),
@@ -103,7 +105,7 @@ function Profile() {
         setReminderHasSubscription(preferences.hasPushSubscription);
       })
       .catch(() => {
-        if (!cancelled) setReminderMessage("Nao foi possivel carregar o lembrete agora.");
+        if (!cancelled) setReminderMessage("Não foi possível carregar o lembrete agora.");
       })
       .finally(() => {
         if (!cancelled) setReminderLoading(false);
@@ -115,7 +117,7 @@ function Profile() {
 
   async function saveReminder() {
     if (!reminderTimezone && reminderEnabled) {
-      setReminderMessage("Nao foi possivel validar o fuso deste dispositivo.");
+      setReminderMessage("Não foi possível validar o fuso deste dispositivo.");
       return;
     }
     setReminderBusy(true);
@@ -131,16 +133,16 @@ function Profile() {
       setReminderTime(saved.dailyReminderTime ?? reminderTime);
       setReminderTimezone(saved.timezone ?? reminderTimezone);
       setReminderHasSubscription(saved.hasPushSubscription);
-      toast.success("Preferencias do lembrete salvas.");
+      toast.success("Preferências do lembrete salvas.");
       if (reminderEnabled && !saved.hasPushSubscription) {
         setReminderMessage(
-          "Lembrete configurado. Ative as notificacoes em pelo menos um dispositivo para recebe-lo.",
+          "Lembrete configurado. Ative as notificações em pelo menos um dispositivo para recebê-lo.",
         );
       } else {
-        setReminderMessage("Lembrete diario configurado.");
+        setReminderMessage("Lembrete diário configurado.");
       }
     } catch {
-      setReminderMessage("Nao foi possivel salvar o lembrete. Tente novamente.");
+      setReminderMessage("Não foi possível salvar o lembrete. Tente novamente.");
     } finally {
       setReminderBusy(false);
     }
@@ -256,14 +258,23 @@ function Profile() {
   }
 
   async function handleExport() {
-    const backup = await downloadBackup();
-    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "bolsozen-backup.json";
-    link.click();
-    URL.revokeObjectURL(url);
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const backup = await downloadBackup();
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "bolsozen-backup.json";
+      link.click();
+      URL.revokeObjectURL(url);
+      toast.success("Backup exportado com sucesso.");
+    } catch {
+      toast.error("Não foi possível exportar seus dados agora.");
+    } finally {
+      setExporting(false);
+    }
   }
 
   async function handleSignOut() {
@@ -329,7 +340,7 @@ function Profile() {
           <div>
             <p className="text-sm font-semibold">Fuso hor&#225;rio</p>
             <p className="mt-1 break-all text-sm text-muted-foreground">
-              {reminderTimezone ?? "Fuso deste dispositivo indispon&#237;vel"}
+              {reminderTimezone ?? "Fuso deste dispositivo indisponível"}
             </p>
           </div>
           {reminderMessage ? (
@@ -437,6 +448,7 @@ function Profile() {
           <Button
             type="button"
             onClick={handleExport}
+            disabled={exporting}
             variant="ghost"
             className="flex h-auto min-h-16 w-full items-center justify-start gap-3 rounded-none p-4 text-left transition-colors hover:bg-muted/40"
           >
@@ -444,7 +456,9 @@ function Profile() {
               <Download className="h-5 w-5" />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-sm font-semibold">Exportar meus dados</span>
+              <span className="block text-sm font-semibold">
+                {exporting ? "Exportando seus dados..." : "Exportar meus dados"}
+              </span>
               <span className="block text-xs text-muted-foreground">Baixe um backup em JSON</span>
             </span>
           </Button>

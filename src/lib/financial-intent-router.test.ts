@@ -164,6 +164,9 @@ describe("deterministic expense routing signals", () => {
     ["Comprei um carro por 10000 parcelado em 6x no MP", 6, 10000 / 6, 10000],
     ["3600 em 10x", 10, 360, 3600],
     ["10000 parcelado em 6 vezes", 6, 10000 / 6, 10000],
+    ["Comprei em 3x de 50.50", 3, 50.5, 151.5],
+    ["Comprei em 3x de 1.250,50", 3, 1250.5, 3751.5],
+    ["150.50 em 2x", 2, 75.25, 150.5],
   ])("preserves total-first installment grammar: %s", (text, total, amount, totalAmount) => {
     expect(parseInstallment(text)).toMatchObject({ total, amount, totalAmount });
   });

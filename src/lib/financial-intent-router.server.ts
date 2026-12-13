@@ -6,6 +6,7 @@ import { parseNaturalDate, type NaturalDateResult } from "@/lib/date-intent-pars
 import {
   extractFinancialAmount,
   extractFinancialAmounts,
+  parseFinancialAmount,
 } from "@/lib/financial-value-parser.server";
 import {
   createCommitment,
@@ -45,7 +46,7 @@ import {
   routeDeleteIntent,
 } from "@/lib/financial-delete-intent.server";
 import { routeRecurringIntent } from "@/lib/financial-recurring-intent.server";
-import { routeBudgetIntent } from "@/lib/financial-budget-intent.server";
+import { routeBudgetIntent, type BudgetIntentResult } from "@/lib/financial-budget-intent.server";
 import {
   routeAnalyticsIntent,
   type FinancialAnalyticsResult,
@@ -152,6 +153,7 @@ export type FinancialRouterResult =
       skipLLM: true;
     }
   | FinancialAnalyticsResult
+  | BudgetIntentResult
   | ProjectionIntentResult
   | InvoiceIntentResult
   | SettlementIntentResult
@@ -172,15 +174,15 @@ const EXPLICIT_NEW_EXPENSE_WORDS = /\b(?:gastei|paguei|comprei|passei|abastec\w*
 const TRANSACTION_EDIT_WORDS =
   /\b(corrige|corrigir|altera|alterar|troca|trocar|muda|mudar|renomeia|renomear|na verdade|esse gasto foi|essa compra foi|esse lancamento foi)\b/i;
 const INSTALLMENT_PATTERN =
-  /\b(?:em\s*)?(\d{1,3})\s*(?:x|vezes|parcelas?)\s*(?:(?:de|por)\s*)?(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\b/i;
+  /\b(?:em\s*)?(\d{1,3})\s*(?:x|vezes|parcelas?)\s*(?:(?:de|por)\s*)?(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\b/i;
 const INSTALLMENT_TOTAL_PATTERN =
-  /(?:por|de|no valor de)?\s*(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais?|rs?)?\s+(?:em|dividid[oa]\s+em)\s+(\d{1,3})\s*(?:x|vezes|parcelas?)\b/i;
+  /(?:por|de|no valor de)?\s*(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais?|rs?)?\s+(?:em|dividid[oa]\s+em)\s+(\d{1,3})\s*(?:x|vezes|parcelas?)\b/i;
 const INSTALLMENT_PARCELADO_PATTERN =
-  /(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s+parcelad[oa]?\s+em\s+(\d{1,3})\s*(?:x|vezes|parcelas?)?\b/i;
+  /(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s+parcelad[oa]?\s+em\s+(\d{1,3})\s*(?:x|vezes|parcelas?)?\b/i;
 const INSTALLMENT_COUNT_TOTAL_PATTERN =
-  /\bparcelad[oa]?\s+em\s+(\d{1,3})\s*(?:x|vezes|parcelas?)\s+(?:por|de)\s*(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais?|rs?)?\b/i;
+  /\bparcelad[oa]?\s+em\s+(\d{1,3})\s*(?:x|vezes|parcelas?)\s+(?:por|de)\s*(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais?|rs?)?\b/i;
 const INSTALLMENT_COUNT_DE_AMOUNT_PATTERN =
-  /\b(?:vou\s+pagar\s+em|dividi\s+em|ficou\s+em|em)?\s*(\d{1,3})\s+de\s+(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais?|rs?)?\b/i;
+  /\b(?:vou\s+pagar\s+em|dividi\s+em|ficou\s+em|em)?\s*(\d{1,3})\s+de\s+(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais?|rs?)?\b/i;
 const RECURRING_MARKER =
   /\b(?:todo\s+(?:o\s+)?dia\s+\d{1,2}|todo\s+mes|cada\s+mes|mensal(?:mente)?|por\s+mes|semanal|toda\s+semana)\b/i;
 const RECURRING_DAY_PATTERN = /\b(?:todo\s+(?:o\s+)?dia|(?:no\s+)?dia)\s+(\d{1,2})\b/i;
@@ -210,22 +212,20 @@ export function parseInstallment(text: string): ParsedInstallment | null {
       : null;
   if (explicitPerInstallment) {
     const total = Number(explicitPerInstallment[1]);
-    const amount = validAmount(
-      Number(explicitPerInstallment[2]!.replace(/\./g, "").replace(",", ".")),
-    );
+    const amount = validAmount(parseFinancialAmount(explicitPerInstallment[2]!));
     if (!amount || total < 2) return null;
     return { total, amount, totalAmount: amount * total };
   }
   if (countFirst) {
     const total = Number(countFirst[1]);
-    const totalAmount = validAmount(Number(countFirst[2]!.replace(/\./g, "").replace(",", ".")));
+    const totalAmount = validAmount(parseFinancialAmount(countFirst[2]!));
     if (!totalAmount || total < 2) return null;
     const amount = validAmount(totalAmount / total);
     return amount ? { total, amount, totalAmount } : null;
   }
   const match = totalFirst ?? parcelado;
   if (match) {
-    const totalAmount = validAmount(Number(match[1]!.replace(/\./g, "").replace(",", ".")));
+    const totalAmount = validAmount(parseFinancialAmount(match[1]!));
     const total = Number(match[2]);
     if (!totalAmount || total < 2) return null;
     const amount = validAmount(totalAmount / total);
@@ -233,7 +233,7 @@ export function parseInstallment(text: string): ParsedInstallment | null {
   }
   if (countDeAmount) {
     const total = Number(countDeAmount[1]);
-    const amount = validAmount(Number(countDeAmount[2]!.replace(/\./g, "").replace(",", ".")));
+    const amount = validAmount(parseFinancialAmount(countDeAmount[2]!));
     if (!amount || total < 2) return null;
     return { total, amount, totalAmount: amount * total };
   }
@@ -474,7 +474,7 @@ function directResult(
   intent: FinancialRouterIntent,
   action: string,
   response: string,
-  data: { id?: string; commitmentId?: string } = {},
+  data: { id?: string; commitmentId?: string; goalId?: string } = {},
 ): FinancialRouterResult {
   return { handled: true, intent, action, response, data, skipLLM: true };
 }
@@ -1354,7 +1354,7 @@ export async function routeFinancialIntent({
       "N\u00e3o consegui consultar seus compromissos agora. Tente novamente em alguns instantes.",
     );
   }
-  if (query) {
+  if (query && query.handled) {
     if (query.intent.startsWith("query_")) {
       console.info("[FIN_ROUTER_QUERY] intent=" + query.intent);
     }

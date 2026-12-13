@@ -6,7 +6,9 @@ function secretMatches(received: string | null, expectedHash: string | undefined
 
   const receivedHash = createHash("sha256").update(received, "utf8").digest();
   const expectedBytes = Buffer.from(expectedHash, "hex");
-  return expectedBytes.length === receivedHash.length && timingSafeEqual(receivedHash, expectedBytes);
+  return (
+    expectedBytes.length === receivedHash.length && timingSafeEqual(receivedHash, expectedBytes)
+  );
 }
 
 export function dailyReminderMethodNotAllowed() {
@@ -32,9 +34,10 @@ export async function handleDailyReminderPost(
   }
 
   try {
-    const processOptions = options.client === undefined
-      ? { schedulerSecret: secret as string }
-      : { client: options.client };
+    const processOptions =
+      options.client === undefined
+        ? { schedulerSecret: secret as string }
+        : { client: options.client };
     const summary = await (options.process ?? processDailyReminders)(processOptions);
     console.info(
       `[REMINDER_JOB_FINISH] processed=${summary.processed} due=${summary.due} sent=${summary.sent} failed=${summary.failed} skipped=${summary.skipped} duplicateSkipped=${summary.duplicateSkipped}`,

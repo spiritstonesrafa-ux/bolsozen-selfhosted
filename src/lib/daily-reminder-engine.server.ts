@@ -252,12 +252,18 @@ export async function processDailyReminders({
       const expiredIds: string[] = [];
       for (const subscription of subscriptions ?? []) {
         try {
-          const result = await (sender ?? (async (row, body) => sendNotification(row, body as never)))(
-            { endpoint: subscription.endpoint, keys: { p256dh: subscription.p256dh, auth: subscription.auth } },
+          const result = await (
+            sender ?? (async (row, body) => sendNotification(row, body as never))
+          )(
+            {
+              endpoint: subscription.endpoint,
+              keys: { p256dh: subscription.p256dh, auth: subscription.auth },
+            },
             dailyReminderPayload(),
           );
           if (result.ok) successCount += 1;
-          else if (result.kind === "invalid-subscription") expiredIds.push(subscription.subscription_id);
+          else if (result.kind === "invalid-subscription")
+            expiredIds.push(subscription.subscription_id);
         } catch {
           // A failed device is represented by the delivery-level result below.
         }

@@ -21,6 +21,7 @@ export function selectChatContext<T extends ContextMessage>(messages: readonly T
   let totalChars = 0;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
+    if (!message) continue;
     const chars = messageChars(message);
     const isNewest = selected.length === 0;
     if (

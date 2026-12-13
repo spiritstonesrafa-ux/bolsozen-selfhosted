@@ -50,7 +50,8 @@ import {
 import { getBudgetsPageData } from "@/lib/budget.functions";
 import { updateOwnedCreditCardCycle } from "@/lib/credit-card.functions";
 import { parseCardCycleDay } from "@/lib/card-cycle-ui";
-import { formatMoney } from "@/lib/format";
+import { formatMoney, parseMoneyInput } from "@/lib/format";
+import { queryKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/orcamentos")({
@@ -80,8 +81,7 @@ function statusLabel(status: "normal" | "attention" | "exceeded"): string {
 }
 
 function parseMoney(value: string): number {
-  const normalized = value.replace(/\./g, "").replace(",", ".").trim();
-  return Number(normalized);
+  return parseMoneyInput(value);
 }
 
 function cycleValidationMessage(closingDay: string, dueDay: string): string | null {
@@ -128,19 +128,19 @@ function BudgetsPage() {
   const [confirm, setConfirm] = useState<"deactivate" | "delete-budget" | null>(null);
 
   const categoryQuery = useQuery({
-    queryKey: ["budgets", "current"],
+    queryKey: queryKeys.budgetsCurrent,
     queryFn: () => fetchCategoryBudgets(),
   });
   const cardsQuery = useQuery({
-    queryKey: ["credit-cards", "card-budgets", "current-month"],
+    queryKey: queryKeys.cardBudgetsCurrentMonth,
     queryFn: () => fetchCardBudgets(),
   });
 
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ["budgets", "current"] });
-    void queryClient.invalidateQueries({
-      queryKey: ["credit-cards", "card-budgets", "current-month"],
-    });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.budgetsCurrent });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.cardBudgetsCurrentMonth });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.cardInvoice });
   };
   const closeDialog = () => {
     setDialog(null);

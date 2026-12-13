@@ -41,6 +41,7 @@ type BudgetRow = {
 
 type BudgetQuery = {
   eq(column: string, value: string): BudgetQuery;
+  select(columns: string): BudgetQuery;
   order(
     column: string,
     options: { ascending: boolean },
@@ -73,7 +74,7 @@ export function expenseCategory(category: string): string {
   const recognized = findFinancialCategoryInText(category);
   if (!recognized) throw new Error("Categoria de despesa inválida.");
   const canonical = normalizeFinancialCategory(recognized);
-  if (!EXPENSE_BUDGET_CATEGORIES.includes(canonical))
+  if (!(EXPENSE_BUDGET_CATEGORIES as readonly string[]).includes(canonical))
     throw new Error("Categoria de despesa inválida.");
   return canonical;
 }

@@ -20,7 +20,8 @@ import { AppShell } from "@/components/app-shell";
 import { getDashboardAnalyticsData } from "@/lib/dashboard.functions";
 import type { DashboardChangeViewModel, DashboardMonthlyViewModel } from "@/lib/dashboard.types";
 import { CategoryIcon } from "@/lib/category-icons";
-import { formatDate, formatMoney } from "@/lib/format";
+import { formatDate, formatMoney, parseMoneyInput } from "@/lib/format";
+import { queryKeys } from "@/lib/query-keys";
 import { greeting } from "@/lib/zen-copy";
 import { activateCashBalanceAction } from "@/lib/cash-balance.functions";
 import { recordCardInvoicePaymentAction } from "@/lib/card-invoice-payment.functions";
@@ -50,7 +51,7 @@ export const Route = createFileRoute("/_authenticated/dashboard")({
 function Dashboard() {
   const fetchDashboard = useServerFn(getDashboardAnalyticsData);
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ["dashboard-analytics"],
+    queryKey: queryKeys.dashboardAnalytics,
     queryFn: () => fetchDashboard(),
   });
   if (isLoading)
@@ -120,8 +121,7 @@ function CashAndInvoices({ data }: { data: DashboardMonthlyViewModel }) {
   const [paymentKey, setPaymentKey] = useState<string | null>(null);
   const [paymentError, setPaymentError] = useState("");
   const activation = useMutation({
-    mutationFn: () =>
-      activate({ data: { openingBalance: Number(openingBalance.replace(",", ".")) } }),
+    mutationFn: () => activate({ data: { openingBalance: parseMoneyInput(openingBalance) } }),
     onSuccess: (result) => {
       setActivationOpen(false);
       setOpeningBalance("");
@@ -130,7 +130,7 @@ function CashAndInvoices({ data }: { data: DashboardMonthlyViewModel }) {
           ? "O acompanhamento de caixa já está ativo."
           : "Acompanhamento de caixa ativado.",
       );
-      queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics });
     },
     onError: () => toast.error("Informe um saldo disponível válido."),
   });
@@ -158,12 +158,13 @@ function CashAndInvoices({ data }: { data: DashboardMonthlyViewModel }) {
       setPaymentKey(null);
       setPaymentError("");
       toast.success("Pagamento da fatura registrado.");
-      queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
-      queryClient.invalidateQueries({ queryKey: ["transactions"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics });
+      queryClient.invalidateQueries({ queryKey: queryKeys.transactions });
+      queryClient.invalidateQueries({ queryKey: queryKeys.cardInvoice });
     },
     onError: (error) => {
       const message = error instanceof Error ? error.message : "";
-      void queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics });
       setPaymentError(message.includes("saldo restante") ? message : "");
       if (message.includes("PARTIAL_SETTLEMENT_SCHEMA_UNAVAILABLE"))
         toast.message("O pagamento parcial estará disponível após a atualização da conta.");

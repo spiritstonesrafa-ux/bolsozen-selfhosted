@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   routeSettlementIntent,
   type ConversationMessage,
@@ -136,6 +136,13 @@ function mockSupabase() {
 }
 
 describe("Zen invoice settlement intent", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-17T12:00:00.000Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   it("asks for confirmation without writing", async () => {
     const mock = mockSupabase();
     const result = await routeSettlementIntent({

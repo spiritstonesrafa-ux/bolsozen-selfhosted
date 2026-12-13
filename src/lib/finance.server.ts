@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { createSupabaseFetch } from "@/integrations/supabase/fetch";
 import type { Database } from "@/integrations/supabase/types";
 import { localMonthRange } from "@/lib/local-date";
 
@@ -10,12 +11,7 @@ export function createAuthedClient(token: string) {
   return createClient<Database>(url, key, {
     global: {
       headers: { Authorization: `Bearer ${token}` },
-      fetch: (input, init) => {
-        const headers = new Headers(init?.headers);
-        if (headers.get("Authorization") === `Bearer ${key}`) headers.delete("Authorization");
-        headers.set("apikey", key);
-        return fetch(input, { ...init, headers });
-      },
+      fetch: createSupabaseFetch(key),
     },
     auth: { storage: undefined, persistSession: false, autoRefreshToken: false },
   });

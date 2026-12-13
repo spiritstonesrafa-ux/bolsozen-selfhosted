@@ -10,6 +10,7 @@ import type { PaymentMethod } from "@/lib/payment-methods";
 import { validateTransactionPayment } from "@/lib/transaction-payment.server";
 import { resolveBillingSnapshot } from "@/lib/billing-snapshot.server";
 import { assertPostCutoverCashMovement } from "@/lib/cash-balance.server";
+import { sanitizePostgrestSearchTerm } from "@/lib/postgrest-search.server";
 
 /**
  * Intent Editing — mecanismo genérico de edição de lançamentos.
@@ -110,7 +111,7 @@ export async function searchTransactions(
     .order("created_at", { ascending: false })
     .limit(limit);
 
-  const cleaned = term.trim();
+  const cleaned = sanitizePostgrestSearchTerm(term);
   if (cleaned) {
     const like = `%${cleaned}%`;
     query = query.or(`description.ilike.${like},category.ilike.${like}`);
@@ -296,7 +297,7 @@ export async function listInstallments(supabase: AuthedClient, term?: string) {
     .order("occurred_at", { ascending: false })
     .limit(50);
 
-  const cleaned = (term ?? "").trim();
+  const cleaned = sanitizePostgrestSearchTerm(term ?? "");
   if (cleaned) {
     const like = `%${cleaned}%`;
     query = query.or(`description.ilike.${like},category.ilike.${like}`);

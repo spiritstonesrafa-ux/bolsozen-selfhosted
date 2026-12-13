@@ -8,7 +8,8 @@ import { AppShell } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { addToGoal, createGoal, deleteGoal, listGoals } from "@/lib/finance.functions";
-import { formatMoney } from "@/lib/format";
+import { formatMoney, parseMoneyInput } from "@/lib/format";
+import { queryKeys } from "@/lib/query-keys";
 import { goalMessage } from "@/lib/zen-copy";
 import { PartyPopper, Target } from "lucide-react";
 
@@ -37,16 +38,16 @@ function Goals() {
   const contribute = useServerFn(addToGoal);
   const remove = useServerFn(deleteGoal);
 
-  const { data, isLoading } = useQuery({ queryKey: ["goals"], queryFn: () => fetchGoals() });
+  const { data, isLoading } = useQuery({ queryKey: queryKeys.goals, queryFn: () => fetchGoals() });
 
   const invalidate = () => {
-    queryClient.invalidateQueries({ queryKey: ["goals"] });
-    queryClient.invalidateQueries({ queryKey: ["overview"] });
+    queryClient.invalidateQueries({ queryKey: queryKeys.goals });
+    queryClient.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics });
   };
 
   const createMutation = useMutation({
     mutationFn: () =>
-      create({ data: { title: title.trim(), target_amount: Number(target.replace(",", ".")) } }),
+      create({ data: { title: title.trim(), target_amount: parseMoneyInput(target) } }),
     onSuccess: () => {
       setOpen(false);
       setTitle("");

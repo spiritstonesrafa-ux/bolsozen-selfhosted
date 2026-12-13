@@ -1,8 +1,12 @@
-function parseAmount(raw: string): number {
+export function parseFinancialAmount(raw: string): number {
   const normalized = raw.includes(",")
     ? raw.replace(/\./g, "").replace(",", ".")
     : raw.replace(/\.(?=\d{3}(?:\D|$))/g, "");
   return Number(normalized);
+}
+
+function parseAmount(raw: string): number {
+  return parseFinancialAmount(raw);
 }
 
 function isPartOfDate(text: string, index: number, length: number): boolean {

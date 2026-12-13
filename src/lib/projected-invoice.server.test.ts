@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CreditCard } from "@/lib/credit-cards.server";
 import {
   isAggregateCardPayableQuery,
@@ -127,6 +127,13 @@ function mockSupabase() {
 }
 
 describe("projected invoice domain", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-17T12:00:00.000Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   it.each([
     ["2026-08-17", 20, "2026-08-20"],
     ["2026-08-20", 20, "2026-08-20"],

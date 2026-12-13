@@ -32,13 +32,13 @@ const GOAL_COLUMNS = "id, user_id, title, target_amount, saved_amount, completed
 
 function toGoal(row: Record<string, unknown>): FinancialGoal {
   return {
-    id: String(row.id),
-    user_id: String(row.user_id),
-    title: String(row.title),
-    target_amount: Number(row.target_amount),
-    saved_amount: Number(row.saved_amount),
-    completed: Boolean(row.completed),
-    created_at: String(row.created_at),
+    id: String(row["id"]),
+    user_id: String(row["user_id"]),
+    title: String(row["title"]),
+    target_amount: Number(row["target_amount"]),
+    saved_amount: Number(row["saved_amount"]),
+    completed: Boolean(row["completed"]),
+    created_at: String(row["created_at"]),
   };
 }
 
@@ -141,7 +141,7 @@ async function persistGoal(
   supabase: AuthedClient,
   userId: string,
   goalId: string,
-  patch: Record<string, unknown>,
+  patch: Partial<Pick<FinancialGoal, "title" | "target_amount" | "saved_amount" | "completed">>,
 ): Promise<GoalOperationResult> {
   const { data, error } = await supabase
     .from("goals")

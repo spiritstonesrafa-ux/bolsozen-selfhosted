@@ -23,7 +23,7 @@ function directives(policy: string): Map<string, string[]> {
   return new Map(
     policy.split(";").map((directive) => {
       const [name, ...values] = directive.trim().split(/\s+/u);
-      return [name, values] as const;
+      return [name ?? "", values] as const;
     }),
   );
 }
