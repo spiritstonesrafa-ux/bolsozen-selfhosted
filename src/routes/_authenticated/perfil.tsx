@@ -2,7 +2,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
-import { Bell, Download, LogOut, Moon, Sun } from "lucide-react";
+import { Bell, Download, LogOut, Mail, Moon, Sun } from "lucide-react";
 import {
   getNotificationFeatureState,
   getReadyPushSubscription,
@@ -60,6 +60,22 @@ function Profile() {
   const [reminderBusy, setReminderBusy] = useState(false);
   const [reminderMessage, setReminderMessage] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [accountInfo, setAccountInfo] = useState<{ email: string; providerLabel: string } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void supabase.auth.getUser().then(({ data: authData }) => {
+      if (cancelled || !authData.user?.email) return;
+      const provider = authData.user.app_metadata?.provider;
+      const providerLabel = provider === "google" ? "Google" : "E-mail e senha";
+      setAccountInfo({ email: authData.user.email, providerLabel });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const fetchProfile = useServerFn(getProfile);
   const saveProfile = useServerFn(updateProfile);
@@ -253,6 +269,9 @@ function Profile() {
   function toggleTheme() {
     const next = isDark ? "light" : "dark";
     document.documentElement.classList.toggle("dark", next === "dark");
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", next === "dark" ? "#1a2630" : "#2b5a6b");
     localStorage.setItem("bolsozen-theme", next);
     save.mutate({ theme: next });
   }
@@ -429,6 +448,19 @@ function Profile() {
           Conta e aplicativo
         </h2>
         <div className="zen-card divide-y divide-border overflow-hidden">
+          {accountInfo ? (
+            <div className="flex items-center gap-3 p-4">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-secondary text-primary">
+                <Mail className="h-5 w-5" aria-hidden />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold">{accountInfo.email}</p>
+                <p className="text-xs text-muted-foreground">
+                  Conectado via {accountInfo.providerLabel}
+                </p>
+              </div>
+            </div>
+          ) : null}
           <Button
             type="button"
             onClick={toggleTheme}

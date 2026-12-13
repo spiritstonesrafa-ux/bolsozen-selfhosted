@@ -1,20 +1,24 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import {
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
   CalendarClock,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
   Minus,
   PiggyBank,
+  Receipt,
   Sparkles,
   Sun,
   TrendingUp,
   Wallet,
-  Receipt,
 } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { getDashboardAnalyticsData } from "@/lib/dashboard.functions";
@@ -48,15 +52,72 @@ export const Route = createFileRoute("/_authenticated/dashboard")({
   component: Dashboard,
 });
 
+function getCurrentYearMonth(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function shiftYearMonth(yearMonth: string, delta: number): string {
+  const [yearStr, monthStr] = yearMonth.split("-");
+  const shifted = new Date(Date.UTC(Number(yearStr), Number(monthStr) - 1 + delta, 1));
+  return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
 function Dashboard() {
+  const [selectedMonth, setSelectedMonth] = useState<string | undefined>(undefined);
+  const [hideValues, setHideValues] = useState(false);
+
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("bolsozen-hide-values") === "true") {
+        setHideValues(true);
+      }
+    } catch {
+      // ignore storage access issues
+    }
+  }, []);
+
+  const togglePrivacy = () => {
+    setHideValues((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("bolsozen-hide-values", String(next));
+      } catch {
+        // ignore storage access issues
+      }
+      return next;
+    });
+  };
+
+  const currentMonth = getCurrentYearMonth();
+  const activeMonth = selectedMonth ?? currentMonth;
   const fetchDashboard = useServerFn(getDashboardAnalyticsData);
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: queryKeys.dashboardAnalytics,
-    queryFn: () => fetchDashboard(),
+    queryKey: [...queryKeys.dashboardAnalytics, selectedMonth ?? "current"],
+    queryFn: () => fetchDashboard(selectedMonth ? { data: { month: selectedMonth } } : undefined),
   });
+  const money = (value: number) => (hideValues ? "R$ ••••" : formatMoney(value));
+  const privacyAction = (
+    <Button
+      type="button"
+      variant="outline"
+      size="icon"
+      onClick={togglePrivacy}
+      aria-label={hideValues ? "Mostrar valores" : "Ocultar valores"}
+      aria-pressed={hideValues}
+      className="h-10 w-10 shrink-0 rounded-2xl bg-card/80 shadow-none"
+    >
+      {hideValues ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+    </Button>
+  );
+
   if (isLoading)
     return (
-      <AppShell title="Carregando..." subtitle="Buscando seu resumo financeiro">
+      <AppShell
+        title="Carregando..."
+        subtitle="Buscando seu resumo financeiro"
+        action={privacyAction}
+      >
         <div className="space-y-4" aria-label="Carregando resumo financeiro">
           {[0, 1, 2].map((item) => (
             <div key={item} className="h-28 animate-pulse rounded-3xl bg-muted" />
@@ -66,41 +127,93 @@ function Dashboard() {
     );
   if (isError || !data)
     return (
-      <AppShell title="Não foi possível carregar" subtitle="Seu resumo financeiro">
+      <AppShell
+        title="Não foi possível carregar"
+        subtitle="Seu resumo financeiro"
+        action={privacyAction}
+      >
         <div className="zen-card mt-4 p-6 text-center">
           <p className="text-sm text-muted-foreground">
             Não consegui carregar seu resumo agora. Tente novamente em instantes.
           </p>
-          <button
+          <Button
             type="button"
-            className="mt-4 text-sm font-bold text-primary"
+            variant="outline"
+            className="mt-4 rounded-full"
             onClick={() => refetch()}
           >
             Tentar novamente
-          </button>
+          </Button>
         </div>
       </AppShell>
     );
   const hasTransactions = data.summary.transactionCount > 0;
   return (
-    <AppShell title={greeting(data.displayName)} subtitle={data.periodLabel} wide>
-      <CashAndInvoices data={data} />
+    <AppShell
+      title={greeting(data.displayName)}
+      subtitle={data.periodLabel}
+      action={privacyAction}
+      wide
+    >
+      <div className="mb-4 flex items-center justify-between gap-2 rounded-2xl border border-border bg-card/80 px-3 py-2">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="Mês anterior"
+          onClick={() => setSelectedMonth(shiftYearMonth(activeMonth, -1))}
+          className="h-9 w-9 rounded-xl"
+        >
+          <ChevronLeft className="h-4 w-4" />
+        </Button>
+        <div className="flex items-center gap-2 text-center">
+          <span className="text-sm font-semibold">{data.periodLabel}</span>
+          {selectedMonth ? (
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              onClick={() => setSelectedMonth(undefined)}
+              className="h-auto px-1 text-xs font-semibold"
+            >
+              Mês atual
+            </Button>
+          ) : null}
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="Próximo mês"
+          disabled={activeMonth >= currentMonth}
+          onClick={() => {
+            const next = shiftYearMonth(activeMonth, 1);
+            setSelectedMonth(next >= currentMonth ? undefined : next);
+          }}
+          className="h-9 w-9 rounded-xl"
+        >
+          <ChevronRight className="h-4 w-4" />
+        </Button>
+      </div>
+      <CashAndInvoices data={data} money={money} />
       {!hasTransactions ? (
-        <EmptyDashboard data={data} />
+        <EmptyDashboard data={data} money={money} />
       ) : (
         <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(320px,2fr)] lg:items-start lg:gap-6">
           <div className="space-y-4">
-            <TodaySummary today={data.today} />
-            <MonthlySummary summary={data.summary} isPartial={data.isPartial} />
-            <ProjectionSummary projection={data.projection} />
+            <TodaySummary today={data.today} money={money} />
+            <MonthlySummary summary={data.summary} isPartial={data.isPartial} money={money} />
+            <ProjectionSummary projection={data.projection} money={money} />
             <MonthlyComparison comparison={data.comparison} isPartial={data.isPartial} />
-            <TopCategories categories={data.topCategories} />
-            {data.recurring.count > 0 ? <RecurringSummary recurring={data.recurring} /> : null}
+            <TopCategories categories={data.topCategories} money={money} />
+            {data.recurring.count > 0 ? (
+              <RecurringSummary recurring={data.recurring} money={money} />
+            ) : null}
           </div>
           <aside className="space-y-4">
             <BudgetSummary budgetHealth={data.budgetHealth} />
-            <RecentTransactions transactions={data.recentTransactions} />
-            <Goals goals={data.goals} />
+            <RecentTransactions transactions={data.recentTransactions} money={money} />
+            <Goals goals={data.goals} money={money} />
           </aside>
         </div>
       )}
@@ -108,7 +221,13 @@ function Dashboard() {
   );
 }
 
-function CashAndInvoices({ data }: { data: DashboardMonthlyViewModel }) {
+function CashAndInvoices({
+  data,
+  money,
+}: {
+  data: DashboardMonthlyViewModel;
+  money: (value: number) => string;
+}) {
   const queryClient = useQueryClient();
   const activate = useServerFn(activateCashBalanceAction);
   const recordPayment = useServerFn(recordCardInvoicePaymentAction);
@@ -207,7 +326,7 @@ function CashAndInvoices({ data }: { data: DashboardMonthlyViewModel }) {
         ) : (
           <>
             <p className="mt-2 text-3xl font-semibold tabular-nums">
-              {formatMoney(data.cashBalance.balance)}
+              {money(data.cashBalance.balance)}
             </p>
             <p className="mt-2 text-xs text-muted-foreground">
               Receitas menos despesas à vista e pagamentos de fatura. Compras no cartão só entram
@@ -223,13 +342,20 @@ function CashAndInvoices({ data }: { data: DashboardMonthlyViewModel }) {
             <h2 className="text-base font-semibold">Faturas a pagar</h2>
           </div>
           <span className="text-lg font-semibold tabular-nums">
-            {formatMoney(data.payableInvoicesTotal)}
+            {money(data.payableInvoicesTotal)}
           </span>
         </div>
         {data.invoices.length === 0 ? (
-          <p className="mt-3 text-sm text-muted-foreground">
-            Nenhuma compra com fatura projetada no próximo vencimento.
-          </p>
+          <div>
+            <p className="mt-3 text-sm text-muted-foreground">
+              Nenhuma compra com fatura projetada no próximo vencimento.
+            </p>
+            <Button asChild variant="outline" size="sm" className="mt-3 rounded-xl">
+              <Link to="/orcamentos" search={{ tab: "cards" }}>
+                Gerenciar cartões
+              </Link>
+            </Button>
+          </div>
         ) : (
           <ul className="mt-3 space-y-2">
             {data.invoices.map((invoice) => (
@@ -242,11 +368,10 @@ function CashAndInvoices({ data }: { data: DashboardMonthlyViewModel }) {
                     <p className="font-semibold">{invoice.cardName}</p>
                     <p className="text-xs text-muted-foreground">
                       Vencimento {formatDate(invoice.billingDueDate)} · Total{" "}
-                      {formatMoney(invoice.grossAmount)}
+                      {money(invoice.grossAmount)}
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Pago {formatMoney(invoice.paidAmount)} · Restante{" "}
-                      {formatMoney(invoice.remainingAmount)}
+                      Pago {money(invoice.paidAmount)} · Restante {money(invoice.remainingAmount)}
                     </p>
                   </div>
                   <span className="text-xs font-semibold">
@@ -286,7 +411,7 @@ function CashAndInvoices({ data }: { data: DashboardMonthlyViewModel }) {
                 </Button>
                 {invoice.status === "ADJUSTMENT_REQUIRED" ? (
                   <p className="mt-3 text-xs text-amber-700">
-                    Há {formatMoney(invoice.overpaidAmount)} pagos acima do valor atual projetado.
+                    Há {money(invoice.overpaidAmount)} pagos acima do valor atual projetado.
                   </p>
                 ) : null}
               </li>
@@ -418,7 +543,13 @@ function CashAndInvoices({ data }: { data: DashboardMonthlyViewModel }) {
     </div>
   );
 }
-function TodaySummary({ today }: { today: DashboardMonthlyViewModel["today"] }) {
+function TodaySummary({
+  today,
+  money,
+}: {
+  today: DashboardMonthlyViewModel["today"];
+  money: (value: number) => string;
+}) {
   return (
     <section className="zen-card animate-fade-in p-5 lg:p-6" aria-label="Resumo do dia">
       <div className="flex items-center gap-2">
@@ -430,16 +561,18 @@ function TodaySummary({ today }: { today: DashboardMonthlyViewModel["today"] }) 
         </h2>
       </div>
       <div className="mt-4 grid grid-cols-2 gap-2">
-        <Metric label="Entrou hoje" value={today.income} positive />
-        <Metric label="Despesas hoje" value={today.expenses} />
+        <Metric label="Entrou hoje" value={money(today.income)} positive />
+        <Metric label="Despesas hoje" value={money(today.expenses)} />
       </div>
     </section>
   );
 }
 function ProjectionSummary({
   projection,
+  money,
 }: {
   projection: DashboardMonthlyViewModel["projection"];
+  money: (value: number) => string;
 }) {
   const hasKnown = projection.remainingCurrentMonth.count > 0;
   return (
@@ -454,7 +587,7 @@ function ProjectionSummary({
         <div>
           <p className="text-xs font-semibold text-muted-foreground">Próximos 7 dias</p>
           <p className="mt-1 text-lg font-semibold tabular-nums">
-            {formatMoney(projection.next7Days.total)}
+            {money(projection.next7Days.total)}
           </p>
         </div>
         <div>
@@ -462,13 +595,13 @@ function ProjectionSummary({
             Compromissos até o fim do mês
           </p>
           <p className="mt-1 text-lg font-semibold tabular-nums">
-            {formatMoney(projection.remainingCurrentMonth.total)}
+            {money(projection.remainingCurrentMonth.total)}
           </p>
         </div>
         <div>
           <p className="text-xs font-semibold text-muted-foreground">Resultado após compromissos</p>
           <p className="mt-1 text-lg font-semibold tabular-nums">
-            {formatMoney(projection.resultAfterKnownCommitments)}
+            {money(projection.resultAfterKnownCommitments)}
           </p>
         </div>
       </div>
@@ -486,9 +619,11 @@ function ProjectionSummary({
 function MonthlySummary({
   summary,
   isPartial,
+  money,
 }: {
   summary: DashboardMonthlyViewModel["summary"];
   isPartial: boolean;
+  money: (value: number) => string;
 }) {
   const savingsText =
     summary.savingsRate === null
@@ -496,6 +631,8 @@ function MonthlySummary({
       : summary.savingsRate >= 0
         ? `${formatPercent(summary.savingsRate)} da receita preservada`
         : `Despesas superam receitas em ${formatPercent(Math.abs(summary.savingsRate))}`;
+  const totalFlow = summary.income + summary.expenses;
+  const incomeShare = totalFlow > 0 ? Math.round((summary.income / totalFlow) * 100) : 0;
   return (
     <section
       className="zen-card surface-calm p-6 text-primary-foreground lg:p-7"
@@ -505,20 +642,37 @@ function MonthlySummary({
         Resultado financeiro {isPartial ? "até agora" : "do mês"}
       </p>
       <p className="mt-1 text-4xl font-semibold tabular-nums tracking-tight lg:text-5xl">
-        {formatMoney(summary.balance)}
+        {money(summary.balance)}
       </p>
       <div className="mt-5 grid grid-cols-2 gap-3">
         <DarkMetric
           label="Entradas"
-          value={summary.income}
+          value={money(summary.income)}
           icon={<ArrowUpRight className="h-3.5 w-3.5" />}
         />
         <DarkMetric
           label="Saídas"
-          value={summary.expenses}
+          value={money(summary.expenses)}
           icon={<ArrowDownRight className="h-3.5 w-3.5" />}
         />
       </div>
+      {totalFlow > 0 ? (
+        <div className="mt-4 space-y-1.5">
+          <div
+            className="h-2 overflow-hidden rounded-full bg-primary-foreground/25"
+            aria-label={`Proporção do fluxo: ${incomeShare}% entradas`}
+          >
+            <div
+              className="h-full rounded-full bg-primary-foreground/90 transition-all duration-500"
+              style={{ width: `${incomeShare}%` }}
+            />
+          </div>
+          <div className="flex justify-between text-[11px] font-medium opacity-80">
+            <span>Entradas ({incomeShare}%)</span>
+            <span>Saídas ({100 - incomeShare}%)</span>
+          </div>
+        </div>
+      ) : null}
       {savingsText ? <p className="mt-4 text-sm font-semibold opacity-90">{savingsText}</p> : null}
     </section>
   );
@@ -567,7 +721,13 @@ function ChangeItem({ label, change }: { label: string; change: DashboardChangeV
     </div>
   );
 }
-function TopCategories({ categories }: { categories: DashboardMonthlyViewModel["topCategories"] }) {
+function TopCategories({
+  categories,
+  money,
+}: {
+  categories: DashboardMonthlyViewModel["topCategories"];
+  money: (value: number) => string;
+}) {
   const max = categories[0]?.amount ?? 1;
   return (
     <section className="zen-card p-5 lg:p-6" aria-label="Principais categorias de gastos">
@@ -579,7 +739,7 @@ function TopCategories({ categories }: { categories: DashboardMonthlyViewModel["
               <div className="flex items-center justify-between gap-3 text-sm">
                 <span className="min-w-0 truncate font-medium">{category.category}</span>
                 <span className="shrink-0 tabular-nums text-muted-foreground">
-                  {formatMoney(category.amount)} · {formatPercent(category.percentage)}
+                  {money(category.amount)} · {formatPercent(category.percentage)}
                 </span>
               </div>
               <div
@@ -634,21 +794,29 @@ function BudgetSummary({
     </section>
   );
 }
-function RecurringSummary({ recurring }: { recurring: DashboardMonthlyViewModel["recurring"] }) {
+function RecurringSummary({
+  recurring,
+  money,
+}: {
+  recurring: DashboardMonthlyViewModel["recurring"];
+  money: (value: number) => string;
+}) {
   return (
     <section className="zen-card p-5" aria-label="Resumo de recorrências">
       <p className="text-base font-semibold">Recorrências ativas</p>
       <p className="mt-1 text-sm text-muted-foreground">
         {recurring.count} {recurring.count === 1 ? "recorrência" : "recorrências"} ·{" "}
-        {formatMoney(recurring.monthlyEquivalent)}/mês em compromissos recorrentes
+        {money(recurring.monthlyEquivalent)}/mês em compromissos recorrentes
       </p>
     </section>
   );
 }
 function RecentTransactions({
   transactions,
+  money,
 }: {
   transactions: DashboardMonthlyViewModel["recentTransactions"];
+  money: (value: number) => string;
 }) {
   return (
     <section aria-label="Últimos registros">
@@ -683,7 +851,7 @@ function RecentTransactions({
                 className={`shrink-0 text-sm font-semibold tabular-nums ${item.kind === "income" ? "text-primary" : "text-foreground"}`}
               >
                 {item.kind === "income" ? "+" : "-"}
-                {formatMoney(item.amount)}
+                {money(item.amount)}
               </span>
             </li>
           ))
@@ -692,7 +860,13 @@ function RecentTransactions({
     </section>
   );
 }
-function Goals({ goals }: { goals: DashboardMonthlyViewModel["goals"] }) {
+function Goals({
+  goals,
+  money,
+}: {
+  goals: DashboardMonthlyViewModel["goals"];
+  money: (value: number) => string;
+}) {
   if (!goals.length) return null;
   return (
     <section>
@@ -718,7 +892,7 @@ function Goals({ goals }: { goals: DashboardMonthlyViewModel["goals"] }) {
                 />
               </div>
               <p className="mt-2 text-xs text-muted-foreground">
-                {formatMoney(goal.savedAmount)} de {formatMoney(goal.targetAmount)}
+                {money(goal.savedAmount)} de {money(goal.targetAmount)}
               </p>
             </li>
           );
@@ -727,7 +901,13 @@ function Goals({ goals }: { goals: DashboardMonthlyViewModel["goals"] }) {
     </section>
   );
 }
-function EmptyDashboard({ data }: { data: DashboardMonthlyViewModel }) {
+function EmptyDashboard({
+  data,
+  money,
+}: {
+  data: DashboardMonthlyViewModel;
+  money: (value: number) => string;
+}) {
   return (
     <div className="space-y-4">
       <section className="zen-card p-6 text-center">
@@ -744,8 +924,10 @@ function EmptyDashboard({ data }: { data: DashboardMonthlyViewModel }) {
         </Link>
       </section>
       <BudgetSummary budgetHealth={data.budgetHealth} />
-      <ProjectionSummary projection={data.projection} />
-      {data.recurring.count > 0 ? <RecurringSummary recurring={data.recurring} /> : null}
+      <ProjectionSummary projection={data.projection} money={money} />
+      {data.recurring.count > 0 ? (
+        <RecurringSummary recurring={data.recurring} money={money} />
+      ) : null}
     </div>
   );
 }
@@ -755,7 +937,7 @@ function Metric({
   positive = false,
 }: {
   label: string;
-  value: number;
+  value: string;
   positive?: boolean;
 }) {
   return (
@@ -764,19 +946,19 @@ function Metric({
       <p
         className={`mt-0.5 text-base font-semibold tabular-nums ${positive ? "text-primary" : ""}`}
       >
-        {formatMoney(value)}
+        {value}
       </p>
     </div>
   );
 }
-function DarkMetric({ label, value, icon }: { label: string; value: number; icon: ReactNode }) {
+function DarkMetric({ label, value, icon }: { label: string; value: string; icon: ReactNode }) {
   return (
     <div className="rounded-2xl bg-primary-foreground/15 p-3">
       <span className="flex items-center gap-1 text-xs font-semibold opacity-90">
         {icon}
         {label}
       </span>
-      <p className="mt-1 text-lg font-semibold tabular-nums">{formatMoney(value)}</p>
+      <p className="mt-1 text-lg font-semibold tabular-nums">{value}</p>
     </div>
   );
 }

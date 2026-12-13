@@ -143,7 +143,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   errorComponent: ErrorComponent,
 });
 
-const themeScript = `(function(){try{var t=localStorage.getItem('bolsozen-theme');if(t==='dark')document.documentElement.classList.add('dark');}catch(e){}})();`;
+const themeScript = `(function(){try{var stored=localStorage.getItem('bolsozen-theme');var isDark=stored==='dark'||(!stored&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);if(isDark){document.documentElement.classList.add('dark');var meta=document.querySelector('meta[name="theme-color"]');if(meta)meta.setAttribute('content','#1a2630');}}catch(e){}})();`;
 
 function RootShell({ children }: { children: ReactNode }) {
   const router = useRouter();

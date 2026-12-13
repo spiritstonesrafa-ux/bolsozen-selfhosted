@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { monthRange } from "@/lib/finance.server";
 import { getLocalDateString } from "@/lib/local-date";
@@ -9,11 +10,22 @@ import type { DashboardMonthlyViewModel } from "@/lib/dashboard.types";
 import { getCashBalance } from "@/lib/cash-balance.server";
 import { getPayableInvoices, payableInvoiceSummary } from "@/lib/invoice-read-model.server";
 
+function monthPeriodFromParam(monthParam?: string): { start: string; end: string } {
+  if (!monthParam) return monthRange();
+  const [yearStr, monthStr] = monthParam.split("-");
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return {
+    start: `${monthParam}-01`,
+    end: `${monthParam}-${String(last).padStart(2, "0")}`,
+  };
+}
+
 function monthLabel(periodStart: string, isPartial: boolean): string {
-  const label = new Intl.DateTimeFormat("pt-BR", { month: "long" }).format(
-    new Date(`${periodStart}T12:00:00`),
-  );
-  return `${label.charAt(0).toUpperCase()}${label.slice(1)} ${isPartial ? "até agora" : "fechado"}`;
+  const date = new Date(`${periodStart}T12:00:00`);
+  const label = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(date);
+  return `${label.charAt(0).toUpperCase()}${label.slice(1)} · ${isPartial ? "até agora" : "fechado"}`;
 }
 
 function previousMonthLabel(periodStart: string): string {
@@ -25,11 +37,22 @@ function previousMonthLabel(periodStart: string): string {
 
 export const getDashboardAnalyticsData = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }): Promise<DashboardMonthlyViewModel> => {
+  .validator((input: unknown) =>
+    z
+      .object({
+        month: z
+          .string()
+          .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+          .optional(),
+      })
+      .optional()
+      .parse(input),
+  )
+  .handler(async ({ data, context }): Promise<DashboardMonthlyViewModel> => {
     const { supabase, userId } = context;
     await syncDueCommitments(supabase, userId);
 
-    const period = monthRange();
+    const period = monthPeriodFromParam(data?.month);
     const commitments = await listCommitments(supabase);
     const close = await getMonthlyClose(supabase, userId, period, { commitments });
     const projection = buildKnownProjection(commitments, close.summary.balance);

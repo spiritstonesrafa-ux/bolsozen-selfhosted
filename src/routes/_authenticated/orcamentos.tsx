@@ -1,7 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { z } from "zod";
 import {
   ArrowRight,
   CreditCard,
@@ -55,6 +56,9 @@ import { queryKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/orcamentos")({
+  validateSearch: z.object({
+    tab: z.enum(["categories", "cards"]).optional(),
+  }),
   head: () => ({
     meta: [
       { title: "Orçamentos — BolsoZen" },
@@ -110,6 +114,7 @@ function errorMessage(error: unknown, fallback: string): string {
 
 function BudgetsPage() {
   const queryClient = useQueryClient();
+  const routeSearch = Route.useSearch();
   const fetchCategoryBudgets = useServerFn(getBudgetsPageData);
   const fetchCardBudgets = useServerFn(getCardBudgetsPageData);
   const create = useServerFn(createCard);
@@ -118,7 +123,13 @@ function BudgetsPage() {
   const saveBudget = useServerFn(saveCardBudget);
   const updateCycle = useServerFn(updateOwnedCreditCardCycle);
   const removeBudget = useServerFn(removeCardBudget);
-  const [tab, setTab] = useState("categories");
+  const [tab, setTab] = useState<string>(routeSearch.tab ?? "categories");
+
+  useEffect(() => {
+    if (routeSearch.tab) {
+      setTab(routeSearch.tab);
+    }
+  }, [routeSearch.tab]);
   const [dialog, setDialog] = useState<"card" | "rename" | "budget" | null>(null);
   const [selectedCard, setSelectedCard] = useState<CardView | null>(null);
   const [name, setName] = useState("");

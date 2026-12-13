@@ -2,16 +2,33 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { PartyPopper, Pencil, Plus, Target, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { addToGoal, createGoal, deleteGoal, listGoals } from "@/lib/finance.functions";
+import { addToGoal, createGoal, deleteGoal, listGoals, updateGoal } from "@/lib/finance.functions";
 import { formatMoney, parseMoneyInput } from "@/lib/format";
 import { queryKeys } from "@/lib/query-keys";
 import { goalMessage } from "@/lib/zen-copy";
-import { PartyPopper, Target } from "lucide-react";
 
 export const Route = createFileRoute("/_authenticated/metas")({
   head: () => ({
@@ -32,9 +49,21 @@ function Goals() {
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [target, setTarget] = useState("");
+  const [editingGoal, setEditingGoal] = useState<{
+    id: string;
+    title: string;
+    targetAmount: number;
+  } | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editTarget, setEditTarget] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
 
   const fetchGoals = useServerFn(listGoals);
   const create = useServerFn(createGoal);
+  const edit = useServerFn(updateGoal);
   const contribute = useServerFn(addToGoal);
   const remove = useServerFn(deleteGoal);
 
@@ -53,6 +82,25 @@ function Goals() {
       setTitle("");
       setTarget("");
       toast.success("Meta criada. Um passo de cada vez.");
+      invalidate();
+    },
+    onError: () => toast.error("Confira o nome e o valor da meta."),
+  });
+
+  const editMutation = useMutation({
+    mutationFn: () => {
+      if (!editingGoal) throw new Error("Meta não selecionada.");
+      return edit({
+        data: {
+          id: editingGoal.id,
+          title: editTitle.trim(),
+          target_amount: parseMoneyInput(editTarget),
+        },
+      });
+    },
+    onSuccess: () => {
+      setEditingGoal(null);
+      toast.success("Meta atualizada.");
       invalidate();
     },
     onError: () => toast.error("Confira o nome e o valor da meta."),
@@ -79,8 +127,13 @@ function Goals() {
   const removeMutation = useMutation({
     mutationFn: (id: string) => remove({ data: { id } }),
     onSuccess: () => {
+      setPendingDelete(null);
       toast.success("Meta removida");
       invalidate();
+    },
+    onError: () => {
+      setPendingDelete(null);
+      toast.error("Não consegui remover a meta agora.");
     },
   });
 
@@ -141,7 +194,9 @@ function Goals() {
 
       <ul className="mt-4 space-y-3">
         {isLoading ? (
-          <li className="h-28 animate-pulse rounded-3xl bg-muted" />
+          [0, 1].map((item) => (
+            <li key={item} className="h-36 animate-pulse rounded-3xl bg-muted" />
+          ))
         ) : (data ?? []).length === 0 ? (
           <li className="zen-card p-6 text-center text-sm text-muted-foreground">
             Nenhuma meta ainda. Você também pode pedir ao Zen: “quero juntar R$500 para um curso”.
@@ -172,16 +227,37 @@ function Goals() {
                       {formatMoney(saved)} de {formatMoney(targetAmount)}
                     </p>
                   </div>
-                  <Button
-                    type="button"
-                    aria-label={`Remover ${goal.title}`}
-                    onClick={() => removeMutation.mutate(goal.id)}
-                    variant="ghost"
-                    size="icon"
-                    className="shrink-0 rounded-xl text-muted-foreground hover:text-destructive"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      type="button"
+                      aria-label={`Editar ${goal.title}`}
+                      onClick={() => {
+                        setEditingGoal({
+                          id: goal.id,
+                          title: goal.title,
+                          targetAmount,
+                        });
+                        setEditTitle(goal.title);
+                        setEditTarget(String(targetAmount).replace(".", ","));
+                      }}
+                      variant="ghost"
+                      size="icon"
+                      className="rounded-xl text-muted-foreground hover:text-foreground"
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      type="button"
+                      aria-label={`Remover ${goal.title}`}
+                      onClick={() => setPendingDelete({ id: goal.id, title: goal.title })}
+                      disabled={removeMutation.isPending}
+                      variant="ghost"
+                      size="icon"
+                      className="rounded-xl text-muted-foreground hover:text-destructive"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
                 </div>
                 <div className="mt-4 flex items-baseline justify-between">
                   <span className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
@@ -251,6 +327,92 @@ function Goals() {
           })
         )}
       </ul>
+
+      <Dialog
+        open={editingGoal !== null}
+        onOpenChange={(isOpen) => {
+          if (!isOpen && !editMutation.isPending) setEditingGoal(null);
+        }}
+      >
+        <DialogContent className="rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>Editar meta</DialogTitle>
+            <DialogDescription>
+              Atualize o nome ou o valor que você deseja alcançar.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              editMutation.mutate();
+            }}
+            className="space-y-3"
+          >
+            <label className="block space-y-1.5">
+              <span className="text-sm font-semibold">Nome da meta</span>
+              <Input
+                value={editTitle}
+                onChange={(event) => setEditTitle(event.target.value)}
+                required
+                className="h-11 rounded-2xl"
+              />
+            </label>
+            <label className="block space-y-1.5">
+              <span className="text-sm font-semibold">Valor da meta (R$)</span>
+              <Input
+                value={editTarget}
+                onChange={(event) => setEditTarget(event.target.value)}
+                inputMode="decimal"
+                required
+                className="h-11 rounded-2xl"
+              />
+            </label>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setEditingGoal(null)}
+                disabled={editMutation.isPending}
+              >
+                Cancelar
+              </Button>
+              <Button type="submit" disabled={editMutation.isPending}>
+                {editMutation.isPending ? "Salvando..." : "Salvar"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog
+        open={pendingDelete !== null}
+        onOpenChange={(isOpen) => {
+          if (!isOpen && !removeMutation.isPending) setPendingDelete(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remover meta?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingDelete
+                ? `Tem certeza que deseja remover a meta "${pendingDelete.title}"? Essa ação não pode ser desfeita.`
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={removeMutation.isPending}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={!pendingDelete || removeMutation.isPending}
+              onClick={() => {
+                if (pendingDelete) removeMutation.mutate(pendingDelete.id);
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {removeMutation.isPending ? "Removendo..." : "Remover"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </AppShell>
   );
 }

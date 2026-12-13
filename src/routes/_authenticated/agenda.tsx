@@ -158,7 +158,11 @@ function AgendaPage() {
   return (
     <AppShell title="Agenda Financeira" subtitle="Seus compromissos, por data" wide>
       {isLoading ? (
-        <p className="py-10 text-center text-sm text-muted-foreground">Carregando sua agenda...</p>
+        <div className="mt-4 space-y-3" aria-label="Carregando sua agenda">
+          {[0, 1, 2].map((item) => (
+            <div key={item} className="h-20 animate-pulse rounded-3xl bg-muted" />
+          ))}
+        </div>
       ) : empty ? (
         <div className="zen-card mt-4 p-6 text-center">
           <p className="text-sm text-muted-foreground">
@@ -172,7 +176,7 @@ function AgendaPage() {
       ) : (
         <div className="pb-6">
           {data!.atrasados.length ? (
-            <Section icon={AlertTriangle} title="⚠️ Pagamentos pendentes">
+            <Section icon={AlertTriangle} title="Pagamentos pendentes">
               <ul className="space-y-2">
                 {data!.atrasados.map((event) => (
                   <EventRow

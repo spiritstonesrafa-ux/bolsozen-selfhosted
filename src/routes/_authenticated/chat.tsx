@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -104,6 +104,7 @@ function ChatWindow({
   reminders: AgendaEvent[];
   onRefresh: () => void;
 }) {
+  const navigate = useNavigate();
   const [dismissed, setDismissed] = useState(false);
   const [input, setInput] = useState("");
   const [voiceStatus, setVoiceStatus] = useState("");
@@ -163,15 +164,21 @@ function ChatWindow({
       const saved = done.some(
         (part) => part.type !== "tool-buscar_lancamentos" && part.type !== "tool-editar_transacao",
       );
-      if (edited) toast.success("Lançamento atualizado ✓");
-      else if (saved) toast.success("Registro salvo ✓");
+      const historyAction = {
+        label: "Ver histórico",
+        onClick: () => void navigate({ to: "/historico" }),
+      };
+      if (edited) toast.success("Lançamento atualizado ✓", { action: historyAction });
+      else if (saved) toast.success("Registro salvo ✓", { action: historyAction });
       onRefresh();
     },
     onError: () => toast.error("O Zen não conseguiu responder agora. Tente de novo."),
   });
 
   useEffect(() => {
-    textareaRef.current?.focus();
+    if (typeof window !== "undefined" && window.matchMedia("(pointer: fine)").matches) {
+      textareaRef.current?.focus();
+    }
   }, [status]);
 
   const busy = status === "submitted" || status === "streaming";
@@ -183,121 +190,130 @@ function ChatWindow({
   }
 
   return (
-    <div className="flex h-dvh flex-col surface-soft">
+    <div className="flex h-dvh flex-col surface-soft lg:pl-60">
       <header className="border-b border-border bg-card/80 px-5 py-3 backdrop-blur">
         <div className="mx-auto flex max-w-md items-center gap-3 md:max-w-2xl">
           <img src={zenLogo} alt="Zen" width={36} height={36} className="h-9 w-9 shrink-0" />
           <div className="min-w-0">
-            <p className="truncate text-base font-semibold">Zen</p>
+            <h1 className="truncate text-base font-semibold">Zen</h1>
             <p className="truncate text-xs text-muted-foreground">Seu guia financeiro tranquilo</p>
           </div>
         </div>
       </header>
 
-      <Conversation className="flex-1">
-        <ConversationContent className="mx-auto w-full max-w-md gap-5 px-5 pb-5 md:max-w-2xl md:px-6">
-          {!dismissed && reminders.length ? (
-            <div className="zen-card animate-fade-in p-4">
-              <div className="flex items-center gap-2">
-                <img src={zenLogo} alt="" aria-hidden width={28} height={28} className="h-7 w-7" />
-                <p className="text-sm font-semibold">
-                  {reminders.length === 1
-                    ? "Tem um compromisso te esperando"
-                    : `Você tem ${reminders.length} compromissos pendentes`}
+      <main className="flex min-h-0 flex-1 flex-col">
+        <Conversation className="flex-1">
+          <ConversationContent className="mx-auto w-full max-w-md gap-5 px-5 pb-5 md:max-w-2xl md:px-6">
+            {!dismissed && reminders.length ? (
+              <div className="zen-card animate-fade-in p-4">
+                <div className="flex items-center gap-2">
+                  <img
+                    src={zenLogo}
+                    alt=""
+                    aria-hidden
+                    width={28}
+                    height={28}
+                    className="h-7 w-7"
+                  />
+                  <p className="text-sm font-semibold">
+                    {reminders.length === 1
+                      ? "Tem um compromisso te esperando"
+                      : `Você tem ${reminders.length} compromissos pendentes`}
+                  </p>
+                </div>
+                <ul className="mt-3 space-y-2">
+                  {reminders.map((event) => (
+                    <li key={`${event.id}-${event.date}`} className="text-sm">
+                      <p className="text-muted-foreground">
+                        {event.installment
+                          ? `Hoje vence a parcela ${event.installment.current} de ${event.installment.total ?? "?"} de ${event.description}`
+                          : `Hoje vence ${event.description}`}{" "}
+                        ({formatMoney(event.amount)}). Posso registrar esse pagamento?
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="mt-2"
+                        onClick={() => {
+                          setDismissed(true);
+                          send(`Sim, pode registrar o pagamento de ${event.description}.`);
+                        }}
+                      >
+                        Registrar pagamento
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="mt-2"
+                  onClick={() => setDismissed(true)}
+                >
+                  Agora não
+                </Button>
+              </div>
+            ) : null}
+            {messages.length === 0 ? (
+              <div className="flex animate-fade-in flex-col items-center px-2 py-10 text-center">
+                <img src={zenLogo} alt="Zen" width={96} height={96} className="h-24 w-24" />
+                <h2 className="mt-4 text-xl font-semibold">Oi! Eu sou o Zen 👋</h2>
+                <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+                  Estou aqui para cuidar dos seus números com você — sem planilhas, sem cobrança.
+                  Escreva do seu jeito, eu organizo o resto.
+                </p>
+                <p className="mt-6 w-full text-left text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                  Experimente dizer
+                </p>
+                <div className="mt-2 w-full space-y-2">
+                  {SUGGESTIONS.map((suggestion) => (
+                    <Button
+                      key={suggestion.text}
+                      type="button"
+                      variant="outline"
+                      onClick={() => send(suggestion.text)}
+                      className="zen-card flex h-auto min-h-12 w-full justify-start gap-3 whitespace-normal p-3 text-left text-sm font-medium transition-[transform,box-shadow] hover:shadow-md active:scale-[0.98] motion-reduce:transform-none"
+                    >
+                      <span aria-hidden className="text-lg">
+                        {suggestion.icon}
+                      </span>
+                      <span className="min-w-0 flex-1">{suggestion.text}</span>
+                    </Button>
+                  ))}
+                </div>
+                <p className="mt-6 text-xs text-muted-foreground">
+                  Também posso criar metas e te contar como está o seu mês.
                 </p>
               </div>
-              <ul className="mt-3 space-y-2">
-                {reminders.map((event) => (
-                  <li key={`${event.id}-${event.date}`} className="text-sm">
-                    <p className="text-muted-foreground">
-                      {event.installment
-                        ? `Hoje vence a parcela ${event.installment.current} de ${event.installment.total ?? "?"} de ${event.description}`
-                        : `Hoje vence ${event.description}`}{" "}
-                      ({formatMoney(event.amount)}). Posso registrar esse pagamento?
-                    </p>
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="mt-2"
-                      onClick={() => {
-                        setDismissed(true);
-                        send(`Sim, pode registrar o pagamento de ${event.description}.`);
-                      }}
-                    >
-                      Registrar pagamento
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="mt-2"
-                onClick={() => setDismissed(true)}
-              >
-                Agora não
-              </Button>
-            </div>
-          ) : null}
-          {messages.length === 0 ? (
-            <div className="flex animate-fade-in flex-col items-center px-2 py-10 text-center">
-              <img src={zenLogo} alt="Zen" width={96} height={96} className="h-24 w-24" />
-              <h2 className="mt-4 text-xl font-semibold">Oi! Eu sou o Zen 👋</h2>
-              <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-                Estou aqui para cuidar dos seus números com você — sem planilhas, sem cobrança.
-                Escreva do seu jeito, eu organizo o resto.
-              </p>
-              <p className="mt-6 w-full text-left text-xs font-bold uppercase tracking-wide text-muted-foreground">
-                Experimente dizer
-              </p>
-              <div className="mt-2 w-full space-y-2">
-                {SUGGESTIONS.map((suggestion) => (
-                  <Button
-                    key={suggestion.text}
-                    type="button"
-                    variant="outline"
-                    onClick={() => send(suggestion.text)}
-                    className="zen-card flex h-auto min-h-12 w-full justify-start gap-3 whitespace-normal p-3 text-left text-sm font-medium transition-[transform,box-shadow] hover:shadow-md active:scale-[0.98] motion-reduce:transform-none"
-                  >
-                    <span aria-hidden className="text-lg">
-                      {suggestion.icon}
-                    </span>
-                    <span className="min-w-0 flex-1">{suggestion.text}</span>
-                  </Button>
-                ))}
+            ) : (
+              messages.map((message) => (
+                <Message
+                  from={message.role}
+                  key={message.id}
+                  aria-label={message.role === "assistant" ? "Resposta do Zen" : "Sua mensagem"}
+                >
+                  <MessageContent>
+                    {message.parts.map((part, index) =>
+                      part.type === "text" ? (
+                        <MessageResponse key={index}>{part.text}</MessageResponse>
+                      ) : null,
+                    )}
+                  </MessageContent>
+                </Message>
+              ))
+            )}
+            {status === "submitted" ? (
+              <div className="px-2 py-3">
+                <Shimmer>Zen está pensando...</Shimmer>
               </div>
-              <p className="mt-6 text-xs text-muted-foreground">
-                Também posso criar metas e te contar como está o seu mês.
-              </p>
-            </div>
-          ) : (
-            messages.map((message) => (
-              <Message
-                from={message.role}
-                key={message.id}
-                aria-label={message.role === "assistant" ? "Resposta do Zen" : "Sua mensagem"}
-              >
-                <MessageContent>
-                  {message.parts.map((part, index) =>
-                    part.type === "text" ? (
-                      <MessageResponse key={index}>{part.text}</MessageResponse>
-                    ) : null,
-                  )}
-                </MessageContent>
-              </Message>
-            ))
-          )}
-          {status === "submitted" ? (
-            <div className="px-2 py-3">
-              <Shimmer>Zen está pensando...</Shimmer>
-            </div>
-          ) : null}
-        </ConversationContent>
-        <ConversationScrollButton aria-label="Ir para a mensagem mais recente" />
-      </Conversation>
+            ) : null}
+          </ConversationContent>
+          <ConversationScrollButton aria-label="Ir para a mensagem mais recente" />
+        </Conversation>
+      </main>
 
-      <div className="border-t border-border bg-card/90 px-4 pt-3 pb-24 backdrop-blur md:px-6">
+      <div className="border-t border-border bg-card/90 px-4 pt-3 pb-24 backdrop-blur md:px-6 lg:pb-5">
         <PromptInput
           className="mx-auto max-w-md md:max-w-2xl"
           onSubmit={(_message, event) => {

@@ -1,8 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useState } from "react";
-import { Search, Trash2, TrendingUp, Wallet } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Pencil, Plus, Search, Trash2, TrendingUp, Wallet, X } from "lucide-react";
+import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import {
   AlertDialog,
@@ -15,12 +16,24 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { deleteTransaction, listFinancialHistory } from "@/lib/finance.functions";
-import { formatDate, formatMoney } from "@/lib/format";
+import {
+  createManualTransaction,
+  deleteTransaction,
+  listFinancialHistory,
+  updateManualTransaction,
+} from "@/lib/finance.functions";
+import { formatDate, formatMoney, parseMoneyInput } from "@/lib/format";
 import { queryKeys } from "@/lib/query-keys";
 import { CategoryIcon } from "@/lib/category-icons";
-import { toast } from "sonner";
 
 export const Route = createFileRoute("/_authenticated/historico")({
   head: () => ({
@@ -45,22 +58,172 @@ const RANGES = [
   { id: "month", label: "30 dias" },
 ] as const;
 
+const KIND_FILTERS = [
+  { id: "all", label: "Todos" },
+  { id: "expense", label: "Despesas" },
+  { id: "income", label: "Receitas" },
+] as const;
+
+const CATEGORIES = [
+  "Mercado",
+  "Alimentação",
+  "Transporte",
+  "Moradia",
+  "Saúde",
+  "Lazer",
+  "Educação",
+  "Assinaturas",
+  "Combustível",
+  "Salário",
+  "Outros",
+] as const;
+
+function todayLocalISO(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+    now.getDate(),
+  ).padStart(2, "0")}`;
+}
+
+type EditDraft = {
+  id: string;
+  kind: "income" | "expense";
+  description: string;
+  amount: string;
+  category: string;
+  occurred_at: string;
+  parceled: boolean;
+  cardId: string | null;
+};
+
 function History() {
   const [range, setRange] = useState<"today" | "week" | "month">("month");
+  const [kindFilter, setKindFilter] = useState<"all" | "expense" | "income">("all");
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [monthFilter, setMonthFilter] = useState("");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newKind, setNewKind] = useState<"expense" | "income">("expense");
+  const [newDescription, setNewDescription] = useState("");
+  const [newAmount, setNewAmount] = useState("");
+  const [newCategory, setNewCategory] = useState<string>("Outros");
+  const [newDate, setNewDate] = useState(todayLocalISO);
+  const [newPaymentMethod, setNewPaymentMethod] = useState<"" | "pix" | "cash" | "debit_card">("");
+
+  const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{
     id: string;
     description: string;
     amount: number;
   } | null>(null);
+
   const queryClient = useQueryClient();
 
   const fetchTransactions = useServerFn(listFinancialHistory);
+  const createTx = useServerFn(createManualTransaction);
+  const updateTx = useServerFn(updateManualTransaction);
   const removeTransaction = useServerFn(deleteTransaction);
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  const invalidateAll = () => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.transactions });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.budgets });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.creditCards });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.cardInvoice });
+  };
+
   const { data, isLoading } = useQuery({
-    queryKey: [...queryKeys.transactions, range, search],
-    queryFn: () => fetchTransactions({ data: { range, search } }),
+    queryKey: [
+      ...queryKeys.transactions,
+      range,
+      debouncedSearch,
+      kindFilter,
+      categoryFilter,
+      monthFilter,
+    ],
+    queryFn: () =>
+      fetchTransactions({
+        data: {
+          range,
+          search: debouncedSearch,
+          kind: kindFilter,
+          category: categoryFilter,
+          ...(monthFilter ? { month: monthFilter } : {}),
+        },
+      }),
+  });
+
+  const createMutation = useMutation({
+    mutationFn: () => {
+      const amount = parseMoneyInput(newAmount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        throw new Error("Informe um valor maior que zero.");
+      }
+      return createTx({
+        data: {
+          kind: newKind,
+          description: newDescription.trim(),
+          amount,
+          category: newCategory,
+          occurred_at: newDate,
+          payment_method: newKind === "expense" && newPaymentMethod ? newPaymentMethod : null,
+        },
+      });
+    },
+    onSuccess: () => {
+      setCreateOpen(false);
+      setNewDescription("");
+      setNewAmount("");
+      setNewCategory("Outros");
+      setNewDate(todayLocalISO());
+      setNewPaymentMethod("");
+      toast.success("Lançamento registrado.");
+      invalidateAll();
+    },
+    onError: (error) => {
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : "Confira os campos do lançamento.",
+      );
+    },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: () => {
+      if (!editDraft) throw new Error("Lançamento não selecionado.");
+      const amount = parseMoneyInput(editDraft.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        throw new Error("Informe um valor maior que zero.");
+      }
+      return updateTx({
+        data: {
+          id: editDraft.id,
+          kind: editDraft.kind,
+          description: editDraft.description.trim(),
+          amount,
+          category: editDraft.category,
+          occurred_at: editDraft.occurred_at,
+        },
+      });
+    },
+    onSuccess: () => {
+      setEditDraft(null);
+      toast.success("Lançamento atualizado.");
+      invalidateAll();
+    },
+    onError: (error) => {
+      toast.error(
+        error instanceof Error && error.message ? error.message : "Não consegui atualizar agora.",
+      );
+    },
   });
 
   const remove = useMutation({
@@ -68,11 +231,7 @@ function History() {
     onSuccess: () => {
       setPendingDelete(null);
       toast.success("Registro apagado");
-      queryClient.invalidateQueries({ queryKey: queryKeys.transactions });
-      queryClient.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics });
-      queryClient.invalidateQueries({ queryKey: queryKeys.budgets });
-      queryClient.invalidateQueries({ queryKey: queryKeys.creditCards });
-      queryClient.invalidateQueries({ queryKey: queryKeys.cardInvoice });
+      invalidateAll();
     },
     onError: () => {
       setPendingDelete(null);
@@ -86,7 +245,23 @@ function History() {
   }, 0);
 
   return (
-    <AppShell title="Histórico" subtitle="Tudo o que você registrou">
+    <AppShell
+      title="Histórico"
+      subtitle="Tudo o que você registrou"
+      action={
+        <Button
+          type="button"
+          onClick={() => {
+            setNewDate(todayLocalISO());
+            setCreateOpen(true);
+          }}
+          className="h-11 rounded-2xl surface-calm px-4 text-sm font-bold text-primary-foreground shadow-zen transition-transform hover:scale-[1.02] active:scale-95 motion-reduce:transform-none"
+        >
+          <Plus className="h-4 w-4" aria-hidden />
+          <span>Novo</span>
+        </Button>
+      }
+    >
       <div className="relative">
         <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <Input
@@ -99,20 +274,81 @@ function History() {
       </div>
 
       <div className="mt-3 flex gap-2">
-        {RANGES.map((item) => (
-          <Button
-            key={item.id}
-            type="button"
-            aria-pressed={range === item.id}
-            onClick={() => setRange(item.id)}
-            variant={range === item.id ? "default" : "outline"}
-            className={`h-11 flex-1 rounded-full text-sm font-semibold ${
-              range === item.id ? "" : "bg-card text-muted-foreground shadow-none"
-            }`}
-          >
-            {item.label}
-          </Button>
-        ))}
+        {RANGES.map((item) => {
+          const active = !monthFilter && range === item.id;
+          return (
+            <Button
+              key={item.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => {
+                setMonthFilter("");
+                setRange(item.id);
+              }}
+              variant={active ? "default" : "outline"}
+              className={`h-10 flex-1 rounded-full text-sm font-semibold ${
+                active ? "" : "bg-card text-muted-foreground shadow-none"
+              }`}
+            >
+              {item.label}
+            </Button>
+          );
+        })}
+      </div>
+
+      <div className="mt-2.5 grid gap-2 sm:grid-cols-[auto_1fr_auto] sm:items-center">
+        <div className="flex gap-1.5">
+          {KIND_FILTERS.map((item) => (
+            <Button
+              key={item.id}
+              type="button"
+              size="sm"
+              aria-pressed={kindFilter === item.id}
+              onClick={() => setKindFilter(item.id)}
+              variant={kindFilter === item.id ? "secondary" : "ghost"}
+              className="h-9 rounded-full px-3 text-xs font-semibold"
+            >
+              {item.label}
+            </Button>
+          ))}
+        </div>
+
+        <select
+          aria-label="Filtrar por categoria"
+          value={categoryFilter}
+          onChange={(event) => setCategoryFilter(event.target.value)}
+          className="h-9 rounded-xl border border-input bg-card px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <option value="">Todas as categorias</option>
+          {CATEGORIES.map((category) => (
+            <option key={category} value={category}>
+              {category}
+            </option>
+          ))}
+          <option value="Pagamento de fatura">Pagamento de fatura</option>
+        </select>
+
+        <div className="flex items-center gap-1">
+          <Input
+            type="month"
+            aria-label="Filtrar por mês"
+            value={monthFilter}
+            onChange={(event) => setMonthFilter(event.target.value)}
+            className="h-9 rounded-xl bg-card px-2.5 text-xs shadow-none sm:w-36"
+          />
+          {monthFilter ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Limpar filtro de mês"
+              onClick={() => setMonthFilter("")}
+              className="h-9 w-9 shrink-0 rounded-xl"
+            >
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       <p className="mt-4 px-1 text-sm text-muted-foreground">
@@ -122,10 +358,19 @@ function History() {
 
       <ul className="zen-card mt-3 divide-y divide-border">
         {isLoading ? (
-          <li className="p-6 text-center text-sm text-muted-foreground">Carregando...</li>
+          [0, 1, 2, 3].map((item) => (
+            <li key={item} className="flex items-center gap-3 p-4">
+              <div className="h-10 w-10 shrink-0 animate-pulse rounded-2xl bg-muted" />
+              <div className="flex-1 space-y-2">
+                <div className="h-3.5 w-1/2 animate-pulse rounded bg-muted" />
+                <div className="h-3 w-1/3 animate-pulse rounded bg-muted" />
+              </div>
+              <div className="h-4 w-16 animate-pulse rounded bg-muted" />
+            </li>
+          ))
         ) : (data ?? []).length === 0 ? (
           <li className="p-6 text-center text-sm text-muted-foreground">
-            Nenhum registro por aqui ainda.
+            Nenhum registro encontrado para este filtro.
           </li>
         ) : (
           (data ?? []).map((item) =>
@@ -150,7 +395,7 @@ function History() {
             ) : (
               <li
                 key={item.id}
-                className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-3 p-4 transition-colors hover:bg-muted/40"
+                className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2 p-4 transition-colors hover:bg-muted/40 sm:gap-3"
               >
                 <span
                   className={`grid h-10 w-10 shrink-0 place-items-center rounded-2xl ${
@@ -192,32 +437,292 @@ function History() {
                   {item.kind === "income" ? "+" : "-"}
                   {formatMoney(Number(item.amount))}
                 </span>
-                <Button
-                  type="button"
-                  aria-label={`Apagar ${item.description}`}
-                  onClick={() =>
-                    setPendingDelete({
-                      id: item.id,
-                      description: item.description,
-                      amount: Number(item.amount),
-                    })
-                  }
-                  disabled={remove.isPending}
-                  variant="ghost"
-                  size="icon"
-                  className="shrink-0 rounded-xl text-muted-foreground hover:text-destructive"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
+                <div className="flex shrink-0 items-center">
+                  <Button
+                    type="button"
+                    aria-label={`Editar ${item.description}`}
+                    onClick={() =>
+                      setEditDraft({
+                        id: item.id,
+                        kind: item.kind === "income" ? "income" : "expense",
+                        description: item.description,
+                        amount: String(item.amount).replace(".", ","),
+                        category: item.category,
+                        occurred_at: item.occurred_at,
+                        parceled: Boolean(item.parceled),
+                        cardId: item.card_id ?? null,
+                      })
+                    }
+                    variant="ghost"
+                    size="icon"
+                    className="rounded-xl text-muted-foreground hover:text-foreground"
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    type="button"
+                    aria-label={`Apagar ${item.description}`}
+                    onClick={() =>
+                      setPendingDelete({
+                        id: item.id,
+                        description: item.description,
+                        amount: Number(item.amount),
+                      })
+                    }
+                    disabled={remove.isPending}
+                    variant="ghost"
+                    size="icon"
+                    className="rounded-xl text-muted-foreground hover:text-destructive"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                </div>
               </li>
             ),
           )
         )}
       </ul>
+
+      <Dialog
+        open={createOpen}
+        onOpenChange={(isOpen) => {
+          if (!isOpen && !createMutation.isPending) setCreateOpen(false);
+        }}
+      >
+        <DialogContent className="rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>Novo lançamento</DialogTitle>
+            <DialogDescription>
+              Registre rapidamente uma receita ou despesa avulsa.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              createMutation.mutate();
+            }}
+            className="space-y-3"
+          >
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                variant={newKind === "expense" ? "default" : "outline"}
+                onClick={() => {
+                  setNewKind("expense");
+                  if (newCategory === "Salário") setNewCategory("Outros");
+                }}
+                className="rounded-xl"
+              >
+                Despesa
+              </Button>
+              <Button
+                type="button"
+                variant={newKind === "income" ? "default" : "outline"}
+                onClick={() => {
+                  setNewKind("income");
+                  setNewCategory("Salário");
+                }}
+                className="rounded-xl"
+              >
+                Receita
+              </Button>
+            </div>
+            <label className="block space-y-1.5">
+              <span className="text-sm font-semibold">Descrição</span>
+              <Input
+                value={newDescription}
+                onChange={(event) => setNewDescription(event.target.value)}
+                placeholder="Ex: Mercado da semana"
+                required
+                className="h-11 rounded-2xl"
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block space-y-1.5">
+                <span className="text-sm font-semibold">Valor (R$)</span>
+                <Input
+                  value={newAmount}
+                  onChange={(event) => setNewAmount(event.target.value)}
+                  inputMode="decimal"
+                  placeholder="45,00"
+                  required
+                  className="h-11 rounded-2xl"
+                />
+              </label>
+              <label className="block space-y-1.5">
+                <span className="text-sm font-semibold">Data</span>
+                <Input
+                  type="date"
+                  value={newDate}
+                  onChange={(event) => setNewDate(event.target.value)}
+                  required
+                  className="h-11 rounded-2xl"
+                />
+              </label>
+            </div>
+            <label className="block space-y-1.5">
+              <span className="text-sm font-semibold">Categoria</span>
+              <select
+                value={newCategory}
+                onChange={(event) => setNewCategory(event.target.value)}
+                className="h-11 w-full rounded-2xl border border-input bg-background px-3 text-sm"
+              >
+                {CATEGORIES.map((category) => (
+                  <option key={category} value={category}>
+                    {category}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {newKind === "expense" ? (
+              <label className="block space-y-1.5">
+                <span className="text-sm font-semibold">Forma de pagamento (opcional)</span>
+                <select
+                  value={newPaymentMethod}
+                  onChange={(event) =>
+                    setNewPaymentMethod(event.target.value as "" | "pix" | "cash" | "debit_card")
+                  }
+                  className="h-11 w-full rounded-2xl border border-input bg-background px-3 text-sm"
+                >
+                  <option value="">Não informar</option>
+                  <option value="pix">Pix</option>
+                  <option value="debit_card">Débito</option>
+                  <option value="cash">Dinheiro</option>
+                </select>
+              </label>
+            ) : null}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setCreateOpen(false)}
+                disabled={createMutation.isPending}
+              >
+                Cancelar
+              </Button>
+              <Button type="submit" disabled={createMutation.isPending}>
+                {createMutation.isPending ? "Salvando..." : "Salvar"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={editDraft !== null}
+        onOpenChange={(isOpen) => {
+          if (!isOpen && !updateMutation.isPending) setEditDraft(null);
+        }}
+      >
+        <DialogContent className="rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>Editar lançamento</DialogTitle>
+            <DialogDescription>
+              {editDraft?.parceled
+                ? "Em compras parceladas, apenas descrição, categoria e data podem ser alteradas."
+                : "Ajuste os dados do lançamento."}
+            </DialogDescription>
+          </DialogHeader>
+          {editDraft ? (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                updateMutation.mutate();
+              }}
+              className="space-y-3"
+            >
+              {!editDraft.parceled && !editDraft.cardId ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant={editDraft.kind === "expense" ? "default" : "outline"}
+                    onClick={() => setEditDraft({ ...editDraft, kind: "expense" })}
+                    className="rounded-xl"
+                  >
+                    Despesa
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={editDraft.kind === "income" ? "default" : "outline"}
+                    onClick={() => setEditDraft({ ...editDraft, kind: "income" })}
+                    className="rounded-xl"
+                  >
+                    Receita
+                  </Button>
+                </div>
+              ) : null}
+              <label className="block space-y-1.5">
+                <span className="text-sm font-semibold">Descrição</span>
+                <Input
+                  value={editDraft.description}
+                  onChange={(event) =>
+                    setEditDraft({ ...editDraft, description: event.target.value })
+                  }
+                  required
+                  className="h-11 rounded-2xl"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block space-y-1.5">
+                  <span className="text-sm font-semibold">Valor (R$)</span>
+                  <Input
+                    value={editDraft.amount}
+                    onChange={(event) => setEditDraft({ ...editDraft, amount: event.target.value })}
+                    inputMode="decimal"
+                    disabled={editDraft.parceled}
+                    required
+                    className="h-11 rounded-2xl"
+                  />
+                </label>
+                <label className="block space-y-1.5">
+                  <span className="text-sm font-semibold">Data</span>
+                  <Input
+                    type="date"
+                    value={editDraft.occurred_at}
+                    onChange={(event) =>
+                      setEditDraft({ ...editDraft, occurred_at: event.target.value })
+                    }
+                    required
+                    className="h-11 rounded-2xl"
+                  />
+                </label>
+              </div>
+              <label className="block space-y-1.5">
+                <span className="text-sm font-semibold">Categoria</span>
+                <select
+                  value={editDraft.category}
+                  onChange={(event) => setEditDraft({ ...editDraft, category: event.target.value })}
+                  className="h-11 w-full rounded-2xl border border-input bg-background px-3 text-sm"
+                >
+                  {CATEGORIES.map((category) => (
+                    <option key={category} value={category}>
+                      {category}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setEditDraft(null)}
+                  disabled={updateMutation.isPending}
+                >
+                  Cancelar
+                </Button>
+                <Button type="submit" disabled={updateMutation.isPending}>
+                  {updateMutation.isPending ? "Salvando..." : "Salvar alterações"}
+                </Button>
+              </DialogFooter>
+            </form>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
       <AlertDialog
         open={pendingDelete !== null}
-        onOpenChange={(open) => {
-          if (!open && !remove.isPending) setPendingDelete(null);
+        onOpenChange={(isOpen) => {
+          if (!isOpen && !remove.isPending) setPendingDelete(null);
         }}
       >
         <AlertDialogContent>
