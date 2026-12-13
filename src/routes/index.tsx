@@ -44,7 +44,7 @@ function Landing() {
   }, [navigate]);
 
   return (
-    <div className="flex min-h-dvh flex-col surface-soft">
+    <div className="flex min-h-dvh w-full max-w-full flex-col overflow-x-clip surface-soft">
       <div className="mx-auto flex w-full max-w-md flex-1 flex-col px-6 pt-16 pb-10 md:max-w-xl md:pt-20 lg:max-w-2xl">
         <div className="flex flex-col items-center text-center">
           <img

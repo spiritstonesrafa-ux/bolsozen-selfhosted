@@ -18,7 +18,7 @@ export function AppShell({
   wide?: boolean;
 }) {
   return (
-    <div className="min-h-dvh surface-soft pb-28 lg:pb-10 lg:pl-60">
+    <div className="min-h-dvh w-full max-w-full overflow-x-clip surface-soft pb-28 lg:pb-10 lg:pl-60">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-full focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-primary-foreground focus:shadow-lg"
@@ -27,7 +27,7 @@ export function AppShell({
       </a>
       <header
         className={cn(
-          "mx-auto grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-5 pt-8 pb-4 transition-[max-width] duration-300 md:max-w-2xl md:px-6 lg:pt-10",
+          "mx-auto grid w-full max-w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 pt-8 pb-4 transition-[max-width] duration-300 sm:px-5 md:max-w-2xl md:px-6 lg:pt-10",
           wide ? "lg:max-w-[1080px]" : "lg:max-w-3xl",
         )}
       >
@@ -55,7 +55,7 @@ export function AppShell({
       <main
         id="main-content"
         className={cn(
-          "mx-auto w-full px-5 transition-[max-width] duration-300 md:max-w-2xl md:px-6",
+          "mx-auto w-full max-w-full px-4 transition-[max-width] duration-300 sm:px-5 md:max-w-2xl md:px-6",
           wide ? "lg:max-w-[1080px]" : "lg:max-w-3xl",
         )}
       >

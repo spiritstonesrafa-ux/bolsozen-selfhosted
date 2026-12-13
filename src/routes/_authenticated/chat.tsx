@@ -190,7 +190,7 @@ function ChatWindow({
   }
 
   return (
-    <div className="flex h-dvh flex-col surface-soft lg:pl-60">
+    <div className="flex h-dvh w-full max-w-full flex-col overflow-x-clip surface-soft lg:pl-60">
       <header className="border-b border-border bg-card/80 px-5 py-3 backdrop-blur">
         <div className="mx-auto flex max-w-md items-center gap-3 md:max-w-2xl">
           <img src={zenLogo} alt="Zen" width={36} height={36} className="h-9 w-9 shrink-0" />
@@ -201,7 +201,7 @@ function ChatWindow({
         </div>
       </header>
 
-      <main className="flex min-h-0 flex-1 flex-col">
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
         <Conversation className="flex-1">
           <ConversationContent className="mx-auto w-full max-w-md gap-5 px-5 pb-5 md:max-w-2xl md:px-6">
             {!dismissed && reminders.length ? (

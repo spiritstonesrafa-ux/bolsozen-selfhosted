@@ -131,7 +131,7 @@ function AuthPage() {
   }
 
   return (
-    <div className="flex min-h-dvh flex-col surface-soft px-6 py-12 md:justify-center">
+    <div className="flex min-h-dvh w-full max-w-full flex-col overflow-x-clip surface-soft px-6 py-12 md:justify-center">
       <div className="mx-auto w-full max-w-md md:max-w-lg">
         <div className="flex flex-col items-center text-center">
           <img src={zenLogo} alt="Zen" width={80} height={80} className="h-20 w-20" />

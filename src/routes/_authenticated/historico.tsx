@@ -296,8 +296,8 @@ function History() {
         })}
       </div>
 
-      <div className="mt-2.5 grid gap-2 sm:grid-cols-[auto_1fr_auto] sm:items-center">
-        <div className="flex gap-1.5">
+      <div className="mt-2.5 grid min-w-0 gap-2 sm:grid-cols-[auto_1fr_auto] sm:items-center">
+        <div className="flex flex-wrap gap-1.5">
           {KIND_FILTERS.map((item) => (
             <Button
               key={item.id}
@@ -317,7 +317,7 @@ function History() {
           aria-label="Filtrar por categoria"
           value={categoryFilter}
           onChange={(event) => setCategoryFilter(event.target.value)}
-          className="h-9 rounded-xl border border-input bg-card px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="h-9 w-full min-w-0 rounded-xl border border-input bg-card px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <option value="">Todas as categorias</option>
           {CATEGORIES.map((category) => (
@@ -328,13 +328,13 @@ function History() {
           <option value="Pagamento de fatura">Pagamento de fatura</option>
         </select>
 
-        <div className="flex items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1">
           <Input
             type="month"
             aria-label="Filtrar por mês"
             value={monthFilter}
             onChange={(event) => setMonthFilter(event.target.value)}
-            className="h-9 rounded-xl bg-card px-2.5 text-xs shadow-none sm:w-36"
+            className="h-9 min-w-0 flex-1 rounded-xl bg-card px-2.5 text-xs shadow-none sm:w-36 sm:flex-none"
           />
           {monthFilter ? (
             <Button
@@ -377,25 +377,25 @@ function History() {
             item.historyType === "card_settlement" ? (
               <li
                 key={item.id}
-                className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 p-4"
+                className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 p-3 sm:gap-3 sm:p-4"
               >
                 <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-secondary text-primary">
                   <Wallet className="h-5 w-5" />
                 </span>
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold">{item.description}</p>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="truncate text-xs text-muted-foreground">
                     Vencimento {formatDate(item.billing_due_date)} · Pagamento de fatura
                   </p>
                 </div>
-                <span className="shrink-0 text-sm font-semibold tabular-nums">
+                <span className="shrink-0 text-right text-xs font-semibold tabular-nums sm:text-sm">
                   -{formatMoney(Number(item.amount))} no caixa
                 </span>
               </li>
             ) : (
               <li
                 key={item.id}
-                className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2 p-4 transition-colors hover:bg-muted/40 sm:gap-3"
+                className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2 p-3 transition-colors hover:bg-muted/40 sm:gap-3 sm:p-4"
               >
                 <span
                   className={`grid h-10 w-10 shrink-0 place-items-center rounded-2xl ${
@@ -455,7 +455,7 @@ function History() {
                     }
                     variant="ghost"
                     size="icon"
-                    className="rounded-xl text-muted-foreground hover:text-foreground"
+                    className="h-8 w-8 rounded-xl text-muted-foreground hover:text-foreground sm:h-9 sm:w-9"
                   >
                     <Pencil className="h-4 w-4" />
                   </Button>
@@ -472,7 +472,7 @@ function History() {
                     disabled={remove.isPending}
                     variant="ghost"
                     size="icon"
-                    className="rounded-xl text-muted-foreground hover:text-destructive"
+                    className="h-8 w-8 rounded-xl text-muted-foreground hover:text-destructive sm:h-9 sm:w-9"
                   >
                     <Trash2 className="h-4 w-4" />
                   </Button>

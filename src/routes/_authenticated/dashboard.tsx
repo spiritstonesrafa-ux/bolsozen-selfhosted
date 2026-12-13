@@ -162,19 +162,19 @@ function Dashboard() {
           size="icon"
           aria-label="Mês anterior"
           onClick={() => setSelectedMonth(shiftYearMonth(activeMonth, -1))}
-          className="h-9 w-9 rounded-xl"
+          className="h-9 w-9 shrink-0 rounded-xl"
         >
           <ChevronLeft className="h-4 w-4" />
         </Button>
-        <div className="flex items-center gap-2 text-center">
-          <span className="text-sm font-semibold">{data.periodLabel}</span>
+        <div className="flex min-w-0 flex-1 items-center justify-center gap-2 text-center">
+          <span className="truncate text-sm font-semibold">{data.periodLabel}</span>
           {selectedMonth ? (
             <Button
               type="button"
               variant="link"
               size="sm"
               onClick={() => setSelectedMonth(undefined)}
-              className="h-auto px-1 text-xs font-semibold"
+              className="h-auto shrink-0 px-1 text-xs font-semibold"
             >
               Mês atual
             </Button>
@@ -190,7 +190,7 @@ function Dashboard() {
             const next = shiftYearMonth(activeMonth, 1);
             setSelectedMonth(next >= currentMonth ? undefined : next);
           }}
-          className="h-9 w-9 rounded-xl"
+          className="h-9 w-9 shrink-0 rounded-xl"
         >
           <ChevronRight className="h-4 w-4" />
         </Button>
@@ -200,7 +200,7 @@ function Dashboard() {
         <EmptyDashboard data={data} money={money} />
       ) : (
         <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(320px,2fr)] lg:items-start lg:gap-6">
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             <TodaySummary today={data.today} money={money} />
             <MonthlySummary summary={data.summary} isPartial={data.isPartial} money={money} />
             <ProjectionSummary projection={data.projection} money={money} />
@@ -210,7 +210,7 @@ function Dashboard() {
               <RecurringSummary recurring={data.recurring} money={money} />
             ) : null}
           </div>
-          <aside className="space-y-4">
+          <aside className="min-w-0 space-y-4">
             <BudgetSummary budgetHealth={data.budgetHealth} />
             <RecentTransactions transactions={data.recentTransactions} money={money} />
             <Goals goals={data.goals} money={money} />
@@ -311,7 +311,7 @@ function CashAndInvoices({
     : "";
   return (
     <div className="mb-4 grid gap-4 lg:grid-cols-2">
-      <section className="zen-card p-5" aria-label="Saldo disponível">
+      <section className="zen-card min-w-0 p-5" aria-label="Saldo disponível">
         <div className="flex items-center gap-2">
           <Wallet className="h-5 w-5 text-primary" />
           <h2 className="text-base font-semibold">Saldo disponível</h2>
@@ -335,7 +335,7 @@ function CashAndInvoices({
           </>
         )}
       </section>
-      <section className="zen-card p-5" aria-label="Faturas a pagar">
+      <section className="zen-card min-w-0 p-5" aria-label="Faturas a pagar">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Receipt className="h-5 w-5 text-primary" />
@@ -364,8 +364,8 @@ function CashAndInvoices({
                 className="rounded-2xl bg-muted/50 p-3"
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="font-semibold">{invoice.cardName}</p>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold">{invoice.cardName}</p>
                     <p className="text-xs text-muted-foreground">
                       Vencimento {formatDate(invoice.billingDueDate)} · Total{" "}
                       {money(invoice.grossAmount)}
@@ -641,7 +641,7 @@ function MonthlySummary({
       <p className="text-sm font-medium opacity-80">
         Resultado financeiro {isPartial ? "até agora" : "do mês"}
       </p>
-      <p className="mt-1 text-4xl font-semibold tabular-nums tracking-tight lg:text-5xl">
+      <p className="mt-1 break-words text-3xl font-semibold tabular-nums tracking-tight sm:text-4xl lg:text-5xl">
         {money(summary.balance)}
       </p>
       <div className="mt-5 grid grid-cols-2 gap-3">

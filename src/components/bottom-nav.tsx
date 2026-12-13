@@ -109,67 +109,67 @@ export function BottomNav() {
 
       <nav
         aria-label="Navegação principal"
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 pb-[env(safe-area-inset-bottom)] shadow-float backdrop-blur lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 w-full max-w-full overflow-x-clip border-t border-border bg-card/95 pb-[env(safe-area-inset-bottom)] shadow-float backdrop-blur lg:hidden"
       >
-        <ul className="mx-auto grid max-w-md grid-cols-5 items-end px-2 py-2 md:max-w-2xl md:px-6">
-          <li>
+        <ul className="mx-auto grid w-full max-w-md grid-cols-5 items-end px-1 py-2 md:max-w-2xl md:px-6">
+          <li className="min-w-0">
             <Link
               to="/dashboard"
               aria-current={pathname.startsWith("/dashboard") ? "page" : undefined}
               className={cn(
-                "flex min-h-11 flex-col items-center justify-center gap-1 rounded-2xl px-2 py-1.5 text-[11px] font-semibold transition-colors hover:bg-secondary/60",
+                "flex min-h-11 w-full min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-0.5 py-1.5 text-[10px] font-semibold transition-colors hover:bg-secondary/60 sm:px-2 sm:text-[11px]",
                 pathname.startsWith("/dashboard") ? "text-primary" : "text-muted-foreground",
               )}
             >
               <Home
                 className={cn(
-                  "h-5 w-5",
+                  "h-5 w-5 shrink-0",
                   pathname.startsWith("/dashboard") && "scale-110 transition-transform",
                 )}
                 aria-hidden
               />
-              <span>Início</span>
+              <span className="max-w-full truncate">Início</span>
             </Link>
           </li>
 
-          <li>
+          <li className="min-w-0">
             <Link
               to="/historico"
               aria-current={pathname.startsWith("/historico") ? "page" : undefined}
               className={cn(
-                "flex min-h-11 flex-col items-center justify-center gap-1 rounded-2xl px-2 py-1.5 text-[11px] font-semibold transition-colors hover:bg-secondary/60",
+                "flex min-h-11 w-full min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-0.5 py-1.5 text-[10px] font-semibold transition-colors hover:bg-secondary/60 sm:px-2 sm:text-[11px]",
                 pathname.startsWith("/historico") ? "text-primary" : "text-muted-foreground",
               )}
             >
               <ListOrdered
                 className={cn(
-                  "h-5 w-5",
+                  "h-5 w-5 shrink-0",
                   pathname.startsWith("/historico") && "scale-110 transition-transform",
                 )}
                 aria-hidden
               />
-              <span>Histórico</span>
+              <span className="max-w-full truncate">Histórico</span>
             </Link>
           </li>
 
-          <li className="flex justify-center">
+          <li className="flex min-w-0 justify-center">
             <Link
               to="/chat"
               aria-label="Zen"
               aria-current={pathname.startsWith("/chat") ? "page" : undefined}
-              className="-mt-7 flex h-16 w-16 flex-col items-center justify-center gap-0.5 rounded-full surface-calm text-primary-foreground shadow-zen transition-transform hover:scale-[1.03] active:scale-95 motion-reduce:transform-none"
+              className="-mt-6 flex h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-full surface-calm text-primary-foreground shadow-zen transition-transform hover:scale-[1.03] active:scale-95 motion-reduce:transform-none sm:-mt-7 sm:h-16 sm:w-16"
             >
-              <MessageCircle className="h-6 w-6" aria-hidden />
+              <MessageCircle className="h-5 w-5 sm:h-6 sm:w-6" aria-hidden />
               <span className="text-[10px] font-bold">Zen</span>
             </Link>
           </li>
 
-          <li>
+          <li className="min-w-0">
             <Link
               to="/orcamentos"
               aria-current={pathname.startsWith("/orcamentos") && !isCardsTab ? "page" : undefined}
               className={cn(
-                "flex min-h-11 flex-col items-center justify-center gap-1 rounded-2xl px-2 py-1.5 text-[11px] font-semibold transition-colors hover:bg-secondary/60",
+                "flex min-h-11 w-full min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-0.5 py-1.5 text-[10px] font-semibold transition-colors hover:bg-secondary/60 sm:px-2 sm:text-[11px]",
                 pathname.startsWith("/orcamentos") && !isCardsTab
                   ? "text-primary"
                   : "text-muted-foreground",
@@ -177,33 +177,36 @@ export function BottomNav() {
             >
               <PiggyBank
                 className={cn(
-                  "h-5 w-5",
+                  "h-5 w-5 shrink-0",
                   pathname.startsWith("/orcamentos") &&
                     !isCardsTab &&
                     "scale-110 transition-transform",
                 )}
                 aria-hidden
               />
-              <span>Orçamentos</span>
+              <span className="max-w-full truncate">Orçamentos</span>
             </Link>
           </li>
 
-          <li>
+          <li className="min-w-0">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
                   aria-label="Mais opções de navegação"
                   className={cn(
-                    "flex min-h-11 w-full flex-col items-center justify-center gap-1 rounded-2xl px-2 py-1.5 text-[11px] font-semibold transition-colors hover:bg-secondary/60",
+                    "flex min-h-11 w-full min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-0.5 py-1.5 text-[10px] font-semibold transition-colors hover:bg-secondary/60 sm:px-2 sm:text-[11px]",
                     isMoreActive ? "text-primary" : "text-muted-foreground",
                   )}
                 >
                   <MoreHorizontal
-                    className={cn("h-5 w-5", isMoreActive && "scale-110 transition-transform")}
+                    className={cn(
+                      "h-5 w-5 shrink-0",
+                      isMoreActive && "scale-110 transition-transform",
+                    )}
                     aria-hidden
                   />
-                  <span>Mais</span>
+                  <span className="max-w-full truncate">Mais</span>
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent
