@@ -9,7 +9,12 @@ import { Input } from "@/components/ui/input";
 import { isPasswordRecoveryCallback } from "@/lib/auth-recovery";
 
 export const Route = createFileRoute("/auth")({
-  validateSearch: z.object({ mode: z.enum(["signin", "signup"]).optional() }),
+  validateSearch: z.object({
+    mode: z.enum(["signin", "signup"]).optional(),
+    code: z.string().optional(),
+    error: z.string().optional(),
+    error_description: z.string().optional(),
+  }),
   head: () => ({
     meta: [
       { title: "Entrar no BolsoZen" },
@@ -31,8 +36,16 @@ function AuthPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [checkEmail, setCheckEmail] = useState(false);
   const [resetSent, setResetSent] = useState(false);
+
+  useEffect(() => {
+    const oauthError = search.error_description || search.error;
+    if (oauthError) {
+      toast.error(oauthError || "Não foi possível entrar com o Google.");
+    }
+  }, [search.error, search.error_description]);
 
   useEffect(() => {
     const goToPasswordRecovery = () => {
@@ -92,6 +105,27 @@ function AuthPage() {
     setCheckEmail(false);
     setResetSent(false);
     setMode(nextMode);
+  }
+
+  async function handleGoogleSignIn() {
+    setGoogleLoading(true);
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: `${window.location.origin}/auth`,
+          queryParams: {
+            prompt: "select_account",
+          },
+        },
+      });
+      if (error) throw error;
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Não consegui iniciar o login com Google.",
+      );
+      setGoogleLoading(false);
+    }
   }
 
   return (
@@ -168,7 +202,7 @@ function AuthPage() {
             ) : null}
             <Button
               type="submit"
-              disabled={loading}
+              disabled={loading || googleLoading}
               className="h-13 w-full rounded-full surface-calm py-4 text-base font-bold text-primary-foreground shadow-zen transition-transform active:scale-[0.99] motion-reduce:transform-none"
             >
               {loading
@@ -189,6 +223,27 @@ function AuthPage() {
                 Esqueci minha senha?
               </Button>
             ) : null}
+            {mode !== "forgot" ? (
+              <>
+                <div className="relative flex items-center py-1">
+                  <div className="flex-grow border-t border-border/70" />
+                  <span className="mx-3 shrink-0 text-xs font-medium uppercase text-muted-foreground">
+                    ou
+                  </span>
+                  <div className="flex-grow border-t border-border/70" />
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={loading || googleLoading}
+                  onClick={handleGoogleSignIn}
+                  className="h-12 w-full gap-2.5 rounded-full border-border bg-background/80 text-sm font-semibold shadow-none hover:bg-accent"
+                >
+                  <GoogleIcon />
+                  {googleLoading ? "Conectando ao Google..." : "Continuar com Google"}
+                </Button>
+              </>
+            ) : null}
           </form>
         )}
 
@@ -206,5 +261,28 @@ function AuthPage() {
         </Button>
       </div>
     </div>
+  );
+}
+
+function GoogleIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0">
+      <path
+        fill="#4285F4"
+        d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.89Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.07 7.94-2.91l-3.88-3.02c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.27v3.12A12 12 0 0 0 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.27A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.38-2.27V6.61H1.27A12 12 0 0 0 0 12c0 1.94.46 3.77 1.27 5.39l4.01-3.12Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.78c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.27 6.61l4.01 3.12c.95-2.84 3.6-4.95 6.72-4.95Z"
+      />
+    </svg>
   );
 }
