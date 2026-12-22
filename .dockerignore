@@ -17,6 +17,8 @@ AGENTS.md
 e2e
 scripts
 supabase
+tests
+**/node_modules
 test-results
 playwright-report
 **/*.test.ts

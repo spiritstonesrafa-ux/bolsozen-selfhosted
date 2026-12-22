@@ -218,6 +218,17 @@
 
 @utility surface-calm {
   background-image: var(--gradient-calm);
+  color: oklch(0.98 0.005 190);
+  --color-primary-foreground: oklch(0.98 0.005 190);
+}
+
+@keyframes zen-shimmer {
+  0% {
+    background-position: 100% center;
+  }
+  100% {
+    background-position: 0% center;
+  }
 }
 
 @utility surface-soft {

@@ -32,7 +32,7 @@ import {
   listFinancialHistory,
   updateManualTransaction,
 } from "@/lib/finance.functions";
-import { formatDate, formatMoney, parseMoneyInput } from "@/lib/format";
+import { CATEGORIES, formatDate, formatMoney, parseMoneyInput } from "@/lib/format";
 import { queryKeys } from "@/lib/query-keys";
 import { CategoryIcon } from "@/lib/category-icons";
 
@@ -63,20 +63,6 @@ const KIND_FILTERS = [
   { id: "all", label: "Todos" },
   { id: "expense", label: "Despesas" },
   { id: "income", label: "Receitas" },
-] as const;
-
-const CATEGORIES = [
-  "Mercado",
-  "Alimentação",
-  "Transporte",
-  "Moradia",
-  "Saúde",
-  "Lazer",
-  "Educação",
-  "Assinaturas",
-  "Combustível",
-  "Salário",
-  "Outros",
 ] as const;
 
 type EditDraft = {
@@ -735,6 +721,9 @@ function History() {
                   onChange={(event) => setEditDraft({ ...editDraft, category: event.target.value })}
                   className="h-11 w-full rounded-2xl border border-input bg-background px-3 text-sm"
                 >
+                  {!(CATEGORIES as readonly string[]).includes(editDraft.category) ? (
+                    <option value={editDraft.category}>{editDraft.category}</option>
+                  ) : null}
                   {CATEGORIES.map((category) => (
                     <option key={category} value={category}>
                       {category}

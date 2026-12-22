@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PartyPopper, Pencil, Plus, Target, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
@@ -110,6 +110,13 @@ function Goals() {
   });
 
   const [celebrating, setCelebrating] = useState<string | null>(null);
+  const celebrateTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (celebrateTimerRef.current !== null) window.clearTimeout(celebrateTimerRef.current);
+    },
+    [],
+  );
 
   type Contribution = { id: string; amount: number; operationId: string };
   const { user } = Route.useRouteContext();
@@ -147,7 +154,8 @@ function Goals() {
       if (result.completed) {
         setCelebrating(result.id);
         toast.success("Meta conquistada! 🎉 Que jornada linda.");
-        window.setTimeout(() => setCelebrating(null), 2200);
+        if (celebrateTimerRef.current !== null) window.clearTimeout(celebrateTimerRef.current);
+        celebrateTimerRef.current = window.setTimeout(() => setCelebrating(null), 2200);
       } else {
         toast.success("Guardado! Você está mais perto.");
       }
@@ -182,6 +190,7 @@ function Goals() {
           type="button"
           onClick={() => setOpen((value) => !value)}
           aria-label="Nova meta"
+          aria-expanded={open}
           size="icon"
           className="h-11 w-11 shrink-0 rounded-2xl surface-calm text-primary-foreground shadow-zen transition-transform hover:scale-[1.03] active:scale-95 motion-reduce:transform-none"
         >

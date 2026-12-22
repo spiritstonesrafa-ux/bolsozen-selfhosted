@@ -158,7 +158,7 @@ export const payCommitment = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input: unknown) =>
     z
-      .object({ id: z.string().uuid(), date: z.string().date(), period: z.string().min(1).max(24) })
+      .object({ id: z.string().uuid(), date: z.iso.date(), period: z.string().min(1).max(24) })
       .parse(input),
   )
   .handler(async ({ data, context }) => {

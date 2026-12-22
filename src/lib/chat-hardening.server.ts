@@ -1,8 +1,35 @@
 export const MAX_MESSAGES = 50;
+export const MAX_RAW_BODY_BYTES = 262_144;
+export const MAX_PARTS_PER_MESSAGE = 20;
+export const MAX_NON_TEXT_PART_CHARS = 8_000;
+export const MAX_METADATA_CHARS = 2_000;
 export const MAX_MESSAGE_CHARS = 10_000;
 export const MAX_TOTAL_MESSAGE_CHARS = 50_000;
 export const RATE_LIMIT_MAX_REQUESTS = 30;
 export const RATE_LIMIT_WINDOW_MS = 60_000;
+
+const ALLOWED_ASSISTANT_METADATA_KEYS = new Set([
+  "settlementCardId",
+  "settlementBillingDueDate",
+  "settlementIdempotencyKey",
+  "deleteTransactionId",
+]);
+
+function sanitizeAssistantMetadata(raw: unknown): Record<string, string> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const sanitized: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (
+      ALLOWED_ASSISTANT_METADATA_KEYS.has(key) &&
+      typeof value === "string" &&
+      value.length <= 200
+    ) {
+      sanitized[key] = value;
+    }
+  }
+  if (Object.keys(sanitized).length === 0) return undefined;
+  return JSON.stringify(sanitized).length <= MAX_METADATA_CHARS ? sanitized : undefined;
+}
 
 export type ChatMessageInput = {
   id?: string;
@@ -30,17 +57,36 @@ export function validateChatBody(body: unknown): ChatValidationResult {
   for (const message of rawMessages) {
     if (!isRecord(message) || (message["role"] !== "user" && message["role"] !== "assistant"))
       return { ok: false, reason: "Mensagem inválida.", status: 400 };
+    const role = message["role"] as "user" | "assistant";
     const rawParts = message["parts"];
     if (!Array.isArray(rawParts) || rawParts.length === 0)
       return { ok: false, reason: "Partes da mensagem inválidas.", status: 400 };
-    const parts = rawParts as Array<{ type?: unknown; text?: unknown }>;
+    if (rawParts.length > MAX_PARTS_PER_MESSAGE)
+      return { ok: false, reason: "Quantidade de partes excede o limite.", status: 413 };
+    const parts: Array<{ type?: unknown; text?: unknown }> = [];
     let messageChars = 0;
-    for (const part of parts) {
+    for (const part of rawParts) {
       if (!isRecord(part)) return { ok: false, reason: "Parte da mensagem inválida.", status: 400 };
-      if (part["type"] === "text") {
+      const partType = part["type"];
+      if (partType === "text") {
         if (typeof part["text"] !== "string")
           return { ok: false, reason: "Conteúdo da mensagem inválido.", status: 400 };
         messageChars += part["text"].length;
+        parts.push({ type: "text", text: part["text"] });
+      } else if (role === "user") {
+        return { ok: false, reason: "Tipo de parte não permitido.", status: 400 };
+      } else if (
+        partType === "step-start" ||
+        partType === "reasoning" ||
+        (typeof partType === "string" && partType.startsWith("tool-"))
+      ) {
+        const serialized = JSON.stringify(part);
+        if (serialized.length > MAX_NON_TEXT_PART_CHARS)
+          return { ok: false, reason: "Parte da mensagem excede o limite.", status: 413 };
+        messageChars += serialized.length;
+        parts.push(part);
+      } else {
+        return { ok: false, reason: "Tipo de parte não permitido.", status: 400 };
       }
     }
     if (messageChars > MAX_MESSAGE_CHARS)
@@ -49,11 +95,13 @@ export function validateChatBody(body: unknown): ChatValidationResult {
     const id = message["id"];
     if (id !== undefined && (typeof id !== "string" || !id.trim() || id.length > 160))
       return { ok: false, reason: "Identificador de mensagem inválido.", status: 400 };
+    const metadata =
+      role === "assistant" ? sanitizeAssistantMetadata(message["metadata"]) : undefined;
     messages.push({
       ...(typeof id === "string" ? { id } : {}),
-      role: message["role"] as "user" | "assistant",
+      role,
       parts,
-      metadata: message["metadata"],
+      ...(metadata ? { metadata } : {}),
     });
   }
   if (totalChars > MAX_TOTAL_MESSAGE_CHARS)

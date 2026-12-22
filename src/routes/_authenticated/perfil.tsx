@@ -60,22 +60,13 @@ function Profile() {
   const [reminderBusy, setReminderBusy] = useState(false);
   const [reminderMessage, setReminderMessage] = useState("");
   const [exporting, setExporting] = useState(false);
-  const [accountInfo, setAccountInfo] = useState<{ email: string; providerLabel: string } | null>(
-    null,
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-    void supabase.auth.getUser().then(({ data: authData }) => {
-      if (cancelled || !authData.user?.email) return;
-      const provider = authData.user.app_metadata?.provider;
-      const providerLabel = provider === "google" ? "Google" : "E-mail e senha";
-      setAccountInfo({ email: authData.user.email, providerLabel });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const { user } = Route.useRouteContext();
+  const accountInfo = user?.email
+    ? {
+        email: user.email,
+        providerLabel: user.app_metadata?.["provider"] === "google" ? "Google" : "E-mail e senha",
+      }
+    : null;
 
   const fetchProfile = useServerFn(getProfile);
   const saveProfile = useServerFn(updateProfile);
@@ -267,13 +258,27 @@ function Profile() {
   }
 
   function toggleTheme() {
-    const next = isDark ? "light" : "dark";
-    document.documentElement.classList.toggle("dark", next === "dark");
-    document
-      .querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", next === "dark" ? "#1a2630" : "#2b5a6b");
-    localStorage.setItem("bolsozen-theme", next);
-    save.mutate({ theme: next });
+    const currentlyDark = document.documentElement.classList.contains("dark");
+    const prev = currentlyDark ? "dark" : "light";
+    const next = currentlyDark ? "light" : "dark";
+    const apply = (mode: "light" | "dark") => {
+      document.documentElement.classList.toggle("dark", mode === "dark");
+      document
+        .querySelector('meta[name="theme-color"]')
+        ?.setAttribute("content", mode === "dark" ? "#1a2630" : "#2b5a6b");
+      try {
+        localStorage.setItem("bolsozen-theme", mode);
+      } catch {
+        /* ignore restricted storage */
+      }
+    };
+    apply(next);
+    save.mutate(
+      { theme: next },
+      {
+        onError: () => apply(prev),
+      },
+    );
   }
 
   async function handleExport() {
@@ -297,6 +302,16 @@ function Profile() {
   }
 
   async function handleSignOut() {
+    try {
+      const subscription = pushSubscription ?? (await getReadyPushSubscription());
+      if (subscription) {
+        const serialized = serializePushSubscription(subscription);
+        await deletePushSubscription({ data: { endpoint: serialized.endpoint } });
+        await unsubscribeCurrentDevice(subscription);
+      }
+    } catch {
+      /* best-effort cleanup before sign-out */
+    }
     await queryClient.cancelQueries();
     queryClient.clear();
     await supabase.auth.signOut();

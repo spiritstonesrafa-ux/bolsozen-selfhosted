@@ -15,7 +15,7 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
 export const paymentSelectionSchema = z.object({
   kind: z.enum(["income", "expense"]).default("expense"),
   paymentMethod: paymentMethodSchema.nullable().optional(),
-  cardId: z.string().uuid().nullable().optional(),
+  cardId: z.guid().nullable().optional(),
 });
 
 export type PaymentSelection = z.infer<typeof paymentSelectionSchema>;

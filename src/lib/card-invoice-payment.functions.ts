@@ -5,7 +5,7 @@ import { recordCardInvoicePayment } from "@/lib/card-invoice-payment.server";
 
 const input = z.object({
   cardId: z.string().uuid(),
-  billingDueDate: z.string().date(),
+  billingDueDate: z.iso.date(),
   mode: z.enum(["SPECIFIC_AMOUNT", "REMAINING"]),
   requestedAmount: z.union([z.number(), z.string()]).nullable(),
   idempotencyKey: z.string().uuid(),

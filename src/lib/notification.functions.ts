@@ -1,9 +1,13 @@
 import { createServerFn } from "@tanstack/react-start";
+import { ChatRateLimiter } from "@/lib/chat-hardening.server";
 import {
   createTestNotificationPayload,
   getVapidPublicConfig,
   sendNotification,
 } from "@/lib/notification-push.server";
+
+const pushTestRateLimiter = new ChatRateLimiter(5, 60_000);
+const MAX_PUSH_SUBSCRIPTIONS_PER_USER = 10;
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
   defaultNotificationPreferences,
@@ -141,6 +145,31 @@ export const registerPushSubscription = createServerFn({ method: "POST" })
   .validator((input: unknown) => pushSubscriptionSchema.parse(input))
   .handler(async ({ context, data }) => {
     const validated = pushSubscriptionSchema.parse(data);
+    const { data: existingRows, error: countError } = await (
+      context.supabase as unknown as {
+        from(table: "push_subscriptions"): {
+          select(columns: string): {
+            eq(
+              column: string,
+              value: string,
+            ): {
+              neq(
+                column: string,
+                value: string,
+              ): Promise<{ data: Array<{ id: string }> | null; error: Error | null }>;
+            };
+          };
+        };
+      }
+    )
+      .from("push_subscriptions")
+      .select("id")
+      .eq("user_id", context.userId)
+      .neq("endpoint", validated.endpoint);
+    if (countError) throw countError;
+    if ((existingRows?.length ?? 0) >= MAX_PUSH_SUBSCRIPTIONS_PER_USER) {
+      throw new Error("Limite de dispositivos com notificações atingido.");
+    }
     const { error } = await notifications(context.supabase)
       .from("push_subscriptions")
       .upsert(
@@ -198,6 +227,14 @@ export const sendTestNotificationToCurrentDevice = createServerFn({ method: "POS
   .middleware([requireSupabaseAuth])
   .validator((input: unknown) => pushSubscriptionSchema.pick({ endpoint: true }).parse(input))
   .handler(async ({ context, data }) => {
+    const rate = pushTestRateLimiter.check(context.userId);
+    if (!rate.allowed) {
+      return {
+        sent: false as const,
+        kind: "transient" as const,
+        message: "Muitos testes em sequência. Aguarde um minuto.",
+      };
+    }
     const validated = pushSubscriptionSchema.pick({ endpoint: true }).parse(data);
     const { data: row, error } = await notifications(context.supabase)
       .from("push_subscriptions")

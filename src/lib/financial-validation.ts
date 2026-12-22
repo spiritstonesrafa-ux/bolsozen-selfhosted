@@ -1,4 +1,4 @@
-﻿import { z } from "zod";
+import { z } from "zod";
 
 export const FINANCIAL_CATEGORIES = [
   "Mercado",
@@ -83,7 +83,10 @@ export const financialCategorySchema = z
   .trim()
   .min(1)
   .transform(normalizeFinancialCategory);
-export const positiveAmountSchema = z.number().finite().positive();
+export const positiveAmountSchema = z
+  .number()
+  .finite()
+  .min(0.01, "Informe um valor de pelo menos R$ 0,01.");
 
 export function normalizeFinancialDate(value?: string): string | undefined {
   if (!value) return undefined;
@@ -105,4 +108,4 @@ export function normalizeFinancialDate(value?: string): string | undefined {
   return value.trim();
 }
 
-export const financialDateSchema = z.string().trim().optional().transform(normalizeFinancialDate);
+export const financialDateSchema = z.string().trim().transform(normalizeFinancialDate).optional();

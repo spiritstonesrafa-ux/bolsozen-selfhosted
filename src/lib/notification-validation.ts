@@ -14,7 +14,7 @@ export const notificationPreferencesSchema = z
   .superRefine((value, context) => {
     if (value.dailyReminderEnabled && !value.dailyReminderTime) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["dailyReminderTime"],
         message: "Horário obrigatório.",
       });
@@ -22,7 +22,7 @@ export const notificationPreferencesSchema = z
     if (!value.timezone) {
       if (value.dailyReminderEnabled) {
         context.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["timezone"],
           message: "Timezone inválido.",
         });
@@ -33,18 +33,46 @@ export const notificationPreferencesSchema = z
       Intl.DateTimeFormat("en-US", { timeZone: value.timezone }).format();
     } catch {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["timezone"],
         message: "Timezone inválido.",
       });
     }
   });
 
+const ALLOWED_PUSH_EXACT_HOSTS = new Set([
+  "fcm.googleapis.com",
+  "android.googleapis.com",
+  "updates.push.services.mozilla.com",
+  "push.services.mozilla.com",
+  "web.push.apple.com",
+]);
+
+const ALLOWED_PUSH_HOST_SUFFIXES = [
+  ".notify.windows.com",
+  ".push.apple.com",
+  ".push.samsungosp.com",
+  ".push.services.mozilla.com",
+];
+
+export function isAllowedPushEndpointUrl(value: string): boolean {
+  if (typeof value !== "string" || value.length === 0 || value.length > 2048) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
+  if (parsed.port && parsed.port !== "443") return false;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (ALLOWED_PUSH_EXACT_HOSTS.has(host)) return true;
+  return ALLOWED_PUSH_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+}
+
 export const pushSubscriptionSchema = z.object({
-  endpoint: z
-    .string()
-    .url()
-    .refine((value) => new URL(value).protocol === "https:", "Endpoint inválido."),
+  endpoint: z.string().url().refine(isAllowedPushEndpointUrl, "Endpoint inválido."),
   keys: z.object({ p256dh: z.string().min(1).max(500), auth: z.string().min(1).max(500) }),
   userAgent: z.string().max(500).optional(),
 });

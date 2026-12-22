@@ -6,8 +6,9 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { cn } from "@/lib/utils";
 import type { UIMessage } from "ai";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
-import type { ComponentProps, HTMLAttributes, ReactElement } from "react";
+import type { ComponentProps, HTMLAttributes, ReactElement, ReactNode } from "react";
 import {
+  Component,
   createContext,
   lazy,
   Suspense,
@@ -272,13 +273,28 @@ export const MessageBranchPage = ({ className, ...props }: MessageBranchPageProp
   );
 };
 
+class MessageErrorBoundary extends Component<
+  { fallback: ReactNode; children: ReactNode },
+  { hasError: boolean }
+> {
+  override state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  override render() {
+    return this.state.hasError ? this.props.fallback : this.props.children;
+  }
+}
+
 const Markdown = lazy(() => import("./message-markdown"));
 export function MessageResponse({ children }: { children: string }) {
   const plain = <span className="whitespace-pre-wrap break-words">{children}</span>;
   return (
-    <Suspense fallback={plain}>
-      <Markdown>{children}</Markdown>
-    </Suspense>
+    <MessageErrorBoundary fallback={plain}>
+      <Suspense fallback={plain}>
+        <Markdown>{children}</Markdown>
+      </Suspense>
+    </MessageErrorBoundary>
   );
 }
 

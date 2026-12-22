@@ -8,8 +8,11 @@ const OLLAMA_TIMEOUT_MS = Number.isFinite(configuredTimeout)
 async function ollamaFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), OLLAMA_TIMEOUT_MS);
+  const signal = init?.signal
+    ? AbortSignal.any([init.signal, controller.signal])
+    : controller.signal;
   try {
-    return await fetch(input, { ...init, signal: controller.signal });
+    return await fetch(input, { ...init, signal });
   } finally {
     clearTimeout(timer);
   }

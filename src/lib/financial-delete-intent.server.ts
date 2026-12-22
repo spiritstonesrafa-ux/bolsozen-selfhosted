@@ -357,11 +357,7 @@ export async function routeDeleteIntent({
 }): Promise<DeleteIntentResult | null> {
   const folded = fold(text);
   if (VAGUE_CONFIRMATION.test(text)) {
-    return direct(
-      "delete_transaction",
-      "cancelled",
-      "N\u00e3o posso usar uma confirma\u00e7\u00e3o vaga para excluir dados. Se quiser excluir algo, envie novamente a solicita\u00e7\u00e3o com a refer\u00eancia completa e a confirma\u00e7\u00e3o expl\u00edcita.",
-    );
+    return null;
   }
   const classification = classifyDeleteText(text);
   if (!isExplicitConfirmation(text) && !DELETE_WORDS.test(folded) && !CANCEL_WORDS.test(folded))

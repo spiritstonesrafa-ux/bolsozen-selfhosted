@@ -5,7 +5,14 @@ import { z } from "zod";
 import { latestChatMessages } from "@/lib/chat-history";
 import { createTransaction } from "./transaction-create.server";
 import { applyTransactionPatch } from "./transaction-edit.server";
-import { normalizeFinancialDate } from "./financial-validation";
+import {
+  financialCategorySchema,
+  normalizeFinancialDate,
+  positiveAmountSchema,
+} from "./financial-validation";
+import { ChatRateLimiter } from "./chat-hardening.server";
+
+const backupRateLimiter = new ChatRateLimiter(5, 60_000);
 
 import type { Database } from "@/integrations/supabase/types";
 import { readAllById } from "./read-pages.server";
@@ -86,6 +93,11 @@ export const listFinancialHistory = createServerFn({ method: "GET" })
     return { ...(page as HistoryPage), revision: before };
   });
 
+const manualAmountSchema = positiveAmountSchema.refine(
+  (value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6,
+  { message: "Informe no máximo duas casas decimais." },
+);
+
 export const createManualTransaction = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input: unknown) =>
@@ -93,8 +105,8 @@ export const createManualTransaction = createServerFn({ method: "POST" })
       .object({
         kind: z.enum(["income", "expense"]),
         description: z.string().trim().min(1).max(120),
-        amount: z.number().positive(),
-        category: z.string().trim().min(1).max(40),
+        amount: manualAmountSchema,
+        category: financialCategorySchema,
         occurred_at: z.string().refine((v) => normalizeFinancialDate(v) === v, "Data inválida."),
         payment_method: z.enum(["pix", "cash", "debit_card"]).nullable().optional(),
       })
@@ -121,8 +133,8 @@ export const updateManualTransaction = createServerFn({ method: "POST" })
         id: z.string().uuid(),
         kind: z.enum(["income", "expense"]),
         description: z.string().trim().min(1).max(120),
-        amount: z.number().positive(),
-        category: z.string().trim().min(1).max(40),
+        amount: manualAmountSchema,
+        category: financialCategorySchema,
         occurred_at: z.string().refine((v) => normalizeFinancialDate(v) === v, "Data inválida."),
       })
       .parse(input),
@@ -297,6 +309,10 @@ export const getChatHistory = createServerFn({ method: "GET" })
 export const exportBackup = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
+    const rate = backupRateLimiter.check(context.userId);
+    if (!rate.allowed) {
+      throw new Error("Muitas exportações seguidas. Aguarde um minuto.");
+    }
     const before = await revision(context.supabase);
     const collection = (
       table:

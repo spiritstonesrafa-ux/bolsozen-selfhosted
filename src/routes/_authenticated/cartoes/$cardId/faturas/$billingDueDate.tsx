@@ -116,7 +116,9 @@ function InvoiceMessage({
         <AlertDescription>{description}</AlertDescription>
       </Alert>
       <Button asChild variant="outline" className="mt-4 rounded-2xl">
-        <Link to="/orcamentos">Voltar para Cartões</Link>
+        <Link to="/orcamentos" search={{ tab: "cards" }}>
+          Voltar para Cartões
+        </Link>
       </Button>
     </AppShell>
   );
@@ -155,7 +157,7 @@ function InvoiceContent({
       subtitle={`${invoice.card.name} · vence ${formatDate(invoice.cycle.billingDueDate)}`}
       action={
         <Button asChild variant="ghost" size="icon" className="rounded-full" aria-label="Voltar">
-          <Link to="/orcamentos">
+          <Link to="/orcamentos" search={{ tab: "cards" }}>
             <ArrowLeft aria-hidden="true" />
           </Link>
         </Button>

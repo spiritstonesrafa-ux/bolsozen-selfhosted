@@ -25,6 +25,7 @@ import { getDashboardAnalyticsData } from "@/lib/dashboard.functions";
 import type { DashboardChangeViewModel, DashboardMonthlyViewModel } from "@/lib/dashboard.types";
 import { CategoryIcon } from "@/lib/category-icons";
 import { formatDate, formatMoney, parseMoneyInput } from "@/lib/format";
+import { getLocalDateString } from "@/lib/local-date";
 import { queryKeys } from "@/lib/query-keys";
 import { greeting } from "@/lib/zen-copy";
 import { activateCashBalanceAction } from "@/lib/cash-balance.functions";
@@ -53,8 +54,7 @@ export const Route = createFileRoute("/_authenticated/dashboard")({
 });
 
 function getCurrentYearMonth(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  return getLocalDateString().slice(0, 7);
 }
 
 function shiftYearMonth(yearMonth: string, delta: number): string {
@@ -671,7 +671,11 @@ function MonthlySummary({
         <div className="mt-4 space-y-1.5">
           <div
             className="h-2 overflow-hidden rounded-full bg-primary-foreground/25"
+            role="progressbar"
             aria-label={`Proporção do fluxo: ${incomeShare}% entradas`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={incomeShare}
           >
             <div
               className="h-full rounded-full bg-primary-foreground/90 transition-all duration-500"
@@ -889,17 +893,27 @@ function Goals({
       </div>
       <ul className="mt-3 space-y-3">
         {goals.map((goal) => {
-          const progress = Math.min(100, (goal.savedAmount / goal.targetAmount) * 100);
+          const progress =
+            goal.targetAmount > 0
+              ? Math.min(100, Math.max(0, (goal.savedAmount / goal.targetAmount) * 100))
+              : 0;
           return (
             <li key={goal.id} className="zen-card p-4">
               <div className="flex items-center justify-between text-sm font-semibold">
                 <span className="truncate">{goal.title}</span>
                 <span className="shrink-0 text-primary">{progress.toFixed(0)}%</span>
               </div>
-              <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted">
+              <div
+                className="mt-2 h-2 overflow-hidden rounded-full bg-muted"
+                role="progressbar"
+                aria-label={`${goal.title}: ${progress.toFixed(0)}%`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(progress)}
+              >
                 <div
                   className="h-full rounded-full bg-primary"
-                  style={{ width: `${Math.max(progress, 4)}%` }}
+                  style={{ width: `${progress > 0 ? Math.max(progress, 4) : 0}%` }}
                 />
               </div>
               <p className="mt-2 text-xs text-muted-foreground">

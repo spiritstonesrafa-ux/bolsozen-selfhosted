@@ -167,4 +167,42 @@ describe("findPendingDeleteClarification", () => {
     );
     expect(result).toMatchObject({ kind: "pending" });
   });
+
+  it("ignores a stale delete confirmation after another topic or assistant reply", () => {
+    expect(
+      findPendingDeleteClarification(
+        [
+          { role: "user", text: "Apague o mercado de ontem" },
+          {
+            role: "assistant",
+            text: "Encontrei este lançamento.",
+            metadata: { deleteTransactionId: "t1" },
+          },
+          { role: "user", text: "Paguei a fatura do Nubank" },
+          { role: "assistant", text: "Registrar pagamento da fatura?" },
+          { role: "user", text: "sim" },
+        ],
+        "sim",
+      ),
+    ).toBeNull();
+  });
+
+  it("ignores a completed delete when replying sim later", () => {
+    expect(
+      findPendingDeleteClarification(
+        [
+          { role: "user", text: "Apague o mercado de ontem" },
+          {
+            role: "assistant",
+            text: "Encontrei este lançamento.",
+            metadata: { deleteTransactionId: "t1" },
+          },
+          { role: "user", text: "sim" },
+          { role: "assistant", text: "Excluí o gasto de mercado." },
+          { role: "user", text: "sim" },
+        ],
+        "sim",
+      ),
+    ).toBeNull();
+  });
 });

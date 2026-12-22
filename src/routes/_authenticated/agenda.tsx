@@ -128,7 +128,15 @@ function AgendaPage() {
     onSuccess: (result) => {
       if (result.concluido) toast.success("Parcelamento quitado! 🎉");
       else toast.success("Pagamento registrado ✓");
-      for (const key of [queryKeys.agenda, queryKeys.dashboardAnalytics, queryKeys.transactions]) {
+      for (const key of [
+        queryKeys.agenda,
+        queryKeys.dashboardAnalytics,
+        queryKeys.transactions,
+        queryKeys.budgetsCurrent,
+        queryKeys.cardBudgetsCurrentMonth,
+        queryKeys.creditCards,
+        queryKeys.cardInvoice,
+      ]) {
         queryClient.invalidateQueries({ queryKey: key });
       }
     },

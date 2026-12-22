@@ -218,7 +218,7 @@ export type DailyReminderSummary = {
 export async function processDailyReminders({
   client,
   schedulerSecret,
-  now = new Date(),
+  now,
   sender = async (subscription, payload) => sendNotification(subscription, payload as never),
   batchSize = DEFAULT_REMINDER_BATCH_SIZE,
   maxUsers = DEFAULT_REMINDER_MAX_USERS,
@@ -230,9 +230,11 @@ export async function processDailyReminders({
   batchSize?: number;
   maxUsers?: number;
 }): Promise<DailyReminderSummary> {
+  const hasFixedNow = now !== undefined;
+  const startNow = now ?? new Date();
   if (!client) {
     if (!schedulerSecret) throw new Error("Daily reminder scheduler authentication unavailable.");
-    const prepared = await prepareDailyReminderBatch(schedulerSecret, now);
+    const prepared = await prepareDailyReminderBatch(schedulerSecret, startNow);
     const grouped = new Map<string, PreparedReminderSubscription[] | undefined>();
     for (const row of prepared) {
       const current = grouped.get(row.delivery_id) ?? [];
@@ -269,13 +271,27 @@ export async function processDailyReminders({
         }
       }
       const result = successCount > 0 ? "sent" : "failed";
-      await finalizeDailyReminderDelivery(schedulerSecret, now, deliveryId, result, expiredIds);
+      try {
+        await finalizeDailyReminderDelivery(
+          schedulerSecret,
+          hasFixedNow ? startNow : new Date(),
+          deliveryId,
+          result,
+          expiredIds,
+        );
+      } catch (error) {
+        console.error(
+          "[DAILY_REMINDER_FINALIZE_ERROR] type=" +
+            (error instanceof Error ? error.name : "unknown"),
+        );
+      }
       if (result === "sent") summary.sent += 1;
       else summary.failed += 1;
     }
     return summary;
   }
   const db = tableClient(client);
+  now = startNow;
   const summary: DailyReminderSummary = {
     processed: 0,
     due: 0,

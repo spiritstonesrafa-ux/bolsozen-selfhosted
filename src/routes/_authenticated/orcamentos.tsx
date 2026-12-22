@@ -6,13 +6,11 @@ import { z } from "zod";
 import {
   ArrowRight,
   CreditCard,
-  Fuel,
   Pencil,
   PiggyBank,
   Plus,
   RotateCcw,
   Snowflake,
-  Trash2,
   TriangleAlert,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -51,6 +49,7 @@ import {
 import { getBudgetsPageData } from "@/lib/budget.functions";
 import { updateOwnedCreditCardCycle } from "@/lib/credit-card.functions";
 import { parseCardCycleDay } from "@/lib/card-cycle-ui";
+import { CategoryIcon } from "@/lib/category-icons";
 import { formatMoney, parseMoneyInput } from "@/lib/format";
 import { queryKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
@@ -114,6 +113,7 @@ function errorMessage(error: unknown, fallback: string): string {
 
 function BudgetsPage() {
   const queryClient = useQueryClient();
+  const navigate = Route.useNavigate();
   const routeSearch = Route.useSearch();
   const fetchCategoryBudgets = useServerFn(getBudgetsPageData);
   const fetchCardBudgets = useServerFn(getCardBudgetsPageData);
@@ -126,9 +126,7 @@ function BudgetsPage() {
   const [tab, setTab] = useState<string>(routeSearch.tab ?? "categories");
 
   useEffect(() => {
-    if (routeSearch.tab) {
-      setTab(routeSearch.tab);
-    }
+    setTab(routeSearch.tab ?? "categories");
   }, [routeSearch.tab]);
   const [dialog, setDialog] = useState<"card" | "rename" | "budget" | null>(null);
   const [selectedCard, setSelectedCard] = useState<CardView | null>(null);
@@ -152,6 +150,7 @@ function BudgetsPage() {
     void queryClient.invalidateQueries({ queryKey: queryKeys.cardBudgetsCurrentMonth });
     void queryClient.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics });
     void queryClient.invalidateQueries({ queryKey: queryKeys.cardInvoice });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.creditCards });
   };
   const closeDialog = () => {
     setDialog(null);
@@ -200,7 +199,10 @@ function BudgetsPage() {
       refresh();
       toast.success("Cartão atualizado.");
     },
-    onError: (error) => toast.error(errorMessage(error, "Não consegui atualizar o cartão agora.")),
+    onError: (error) => {
+      refresh();
+      toast.error(errorMessage(error, "Não consegui atualizar o cartão agora."));
+    },
   });
   const activeMutation = useMutation({
     mutationFn: (variables: { id: string; active: boolean }) => setActive({ data: variables }),
@@ -260,7 +262,17 @@ function BudgetsPage() {
           </p>
         </div>
       ) : (
-        <Tabs value={tab} onValueChange={setTab} className="mt-2">
+        <Tabs
+          value={tab}
+          onValueChange={(value) => {
+            setTab(value);
+            void navigate({
+              search: value === "cards" ? { tab: "cards" } : {},
+              replace: true,
+            });
+          }}
+          className="mt-2"
+        >
           <TabsList className="grid h-11 w-full max-w-md grid-cols-2 rounded-2xl p-1">
             <TabsTrigger value="categories" className="rounded-xl">
               Categorias
@@ -365,7 +377,7 @@ function BudgetsPage() {
             </DialogDescription>
           </DialogHeader>
           {dialog === "rename" || dialog === "card" ? (
-            <label className="space-y-2">
+            <div className="space-y-2">
               <Label htmlFor="card-name">Nome ou apelido</Label>
               <Input
                 id="card-name"
@@ -376,10 +388,10 @@ function BudgetsPage() {
                 maxLength={60}
                 className="h-11 rounded-2xl"
               />
-            </label>
+            </div>
           ) : null}
           {dialog === "card" || dialog === "budget" ? (
-            <label className="space-y-2">
+            <div className="space-y-2">
               <Label htmlFor="card-limit">
                 Orçamento mensal{" "}
                 <span className="font-normal text-muted-foreground">(opcional)</span>
@@ -395,7 +407,7 @@ function BudgetsPage() {
               <span className="block text-xs text-muted-foreground">
                 Você pode criar o cartão sem orçamento e definir depois.
               </span>
-            </label>
+            </div>
           ) : null}
           {dialog === "card" || dialog === "rename" ? (
             <fieldset className="space-y-3 rounded-2xl border border-border/70 p-4">
@@ -405,7 +417,7 @@ function BudgetsPage() {
                 fatura.
               </p>
               <div className="grid gap-3 sm:grid-cols-2">
-                <label className="space-y-2">
+                <div className="space-y-2">
                   <Label htmlFor="card-closing-day">Fecha dia</Label>
                   <Input
                     id="card-closing-day"
@@ -418,8 +430,8 @@ function BudgetsPage() {
                     aria-describedby="card-cycle-help"
                     className="h-11 rounded-2xl"
                   />
-                </label>
-                <label className="space-y-2">
+                </div>
+                <div className="space-y-2">
                   <Label htmlFor="card-due-day">Vence dia</Label>
                   <Input
                     id="card-due-day"
@@ -432,12 +444,12 @@ function BudgetsPage() {
                     aria-describedby="card-cycle-help"
                     className="h-11 rounded-2xl"
                   />
-                </label>
+                </div>
               </div>
               <p id="card-cycle-help" className="text-xs text-muted-foreground">
                 Dias de 1 a 31. Deixe vazio quando não quiser informar.
               </p>
-              {closingDay.trim() !== dueDay.trim() && (closingDay.trim() || dueDay.trim()) ? (
+              {Boolean(closingDay.trim()) !== Boolean(dueDay.trim()) ? (
                 <p className="text-xs text-amber-700 dark:text-amber-300" role="status">
                   Ciclo incompleto. Informe fechamento e vencimento para o BolsoZen calcular
                   automaticamente a fatura.
@@ -851,7 +863,10 @@ function CategoryBudgets({
               <article key={budget.id} className="zen-card p-5" data-testid="budget-card">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-2">
-                    <CategoryIcon category={budget.category} />
+                    <CategoryIcon
+                      category={budget.category}
+                      className="h-5 w-5 shrink-0 text-primary"
+                    />
                     <div className="min-w-0">
                       <h2 className="truncate text-lg font-semibold">{budget.category}</h2>
                       <p className="text-sm text-muted-foreground">
@@ -897,14 +912,6 @@ function CategoryBudgets({
         </div>
       )}
     </>
-  );
-}
-
-function CategoryIcon({ category }: { category: string }) {
-  return category === "Combustível" ? (
-    <Fuel className="h-5 w-5 shrink-0 text-primary" aria-label="Combustível" />
-  ) : (
-    <PiggyBank className="h-5 w-5 shrink-0 text-primary" aria-hidden />
   );
 }
 

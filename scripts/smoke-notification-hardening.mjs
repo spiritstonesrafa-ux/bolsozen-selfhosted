@@ -8,7 +8,7 @@ import {
 } from "../src/lib/notification-push.server.ts";
 
 const subscription = {
-  endpoint: "https://push.example.test/subscription",
+  endpoint: "https://fcm.googleapis.com/fcm/send/test-subscription",
   keys: { p256dh: "p256dh", auth: "auth" },
 };
 const payload = createTestNotificationPayload();

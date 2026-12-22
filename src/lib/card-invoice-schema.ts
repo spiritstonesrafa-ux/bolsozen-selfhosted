@@ -9,7 +9,7 @@ export const civilDateSchema = z
   }, "A data da fatura é inválida.");
 
 export const cardInvoiceRequestSchema = z.object({
-  cardId: z.string().uuid(),
+  cardId: z.guid(),
   billingDueDate: civilDateSchema,
 });
 

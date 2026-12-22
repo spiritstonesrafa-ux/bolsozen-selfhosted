@@ -35,7 +35,7 @@ export const transactionPatchSchema = z.object({
   installment_total: z.number().int().min(2).optional(),
   installment_total_amount: positiveAmountSchema.optional(),
   payment_method: z.enum(["pix", "cash", "debit_card", "credit_card"]).nullable().optional(),
-  card_id: z.string().uuid().nullable().optional(),
+  card_id: z.guid().nullable().optional(),
 });
 
 export type TransactionPatch = z.infer<typeof transactionPatchSchema>;

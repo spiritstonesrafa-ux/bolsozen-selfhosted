@@ -50,16 +50,31 @@ assert.equal(
 );
 assert.equal(
   pushSubscriptionSchema.safeParse({
-    endpoint: "https://push.example.test/endpoint",
+    endpoint: "https://fcm.googleapis.com/fcm/send/test-endpoint",
     keys: { p256dh: "p256dh", auth: "auth" },
   }).success,
   true,
 );
 assert.equal(
   pushSubscriptionSchema.safeParse({
-    endpoint: "https://push.example.test/endpoint",
+    endpoint: "https://fcm.googleapis.com/fcm/send/test-endpoint",
     keys: { p256dh: "", auth: "auth" },
   }).success,
   false,
 );
+for (const blocked of [
+  "https://169.254.169.254/latest/meta-data",
+  "https://127.0.0.1/push",
+  "https://evil.example/push",
+  "http://fcm.googleapis.com/fcm/send/test",
+]) {
+  assert.equal(
+    pushSubscriptionSchema.safeParse({
+      endpoint: blocked,
+      keys: { p256dh: "p256dh", auth: "auth" },
+    }).success,
+    false,
+    `expected blocked endpoint: ${blocked}`,
+  );
+}
 console.log("notification foundation smoke tests passed");

@@ -309,6 +309,22 @@ describe("Zen invoice settlement intent", () => {
     expect(mock.inserts).toEqual([]);
   });
 
+  it("treats explicit partial amount with 'paguei a fatura' as SPECIFIC_AMOUNT", async () => {
+    vi.stubEnv("PARTIAL_SETTLEMENT_SCHEMA_ENABLED", "true");
+    const mock = mockSupabase();
+    const result = await routeSettlementIntent({
+      text: "Paguei a fatura do XP de agosto de 50 reais",
+      supabase: mock.supabase,
+      userId: "user-1",
+    });
+    expect(result).toMatchObject({
+      action: "confirmation",
+      data: { mode: "SPECIFIC_AMOUNT", requestedAmount: 50 },
+    });
+    expect(result?.response).toMatch(/R\$\s*50,00/i);
+    expect(mock.inserts).toEqual([]);
+  });
+
   it("blocks partial confirmation writes while the schema flag is off", async () => {
     vi.stubEnv("PARTIAL_SETTLEMENT_SCHEMA_ENABLED", "false");
     const mock = mockSupabase();

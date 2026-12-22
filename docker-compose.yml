@@ -13,10 +13,6 @@ services:
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: 3000
-      CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-}
-      AI_PROVIDER: ${AI_PROVIDER:-disabled}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434/v1}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-}
     ports:
       - "127.0.0.1:3000:3000"
     restart: unless-stopped

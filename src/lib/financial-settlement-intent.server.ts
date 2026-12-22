@@ -163,7 +163,7 @@ function amountFromText(text: string): number | null {
 }
 
 function isRemainingRequest(folded: string): boolean {
-  return /\b(?:restante|resto|quitei\s+a|paguei\s+a\s+fatura|paguei\s+o\s+cart[aã]o)\b/.test(
+  return /\b(?:restante|resto|quitei\s+a|toda\s+a\s+fatura|fatura\s+inteira|fatura\s+toda|valor\s+total)\b/.test(
     folded,
   );
 }
@@ -367,9 +367,6 @@ export async function routeSettlementIntent({
     !query &&
     !isAggregateCardPayableQuery(source);
 
-  if (!pending && isPendingCancellation(text)) {
-    return result("settle_card_invoice", "cancelled", "Tudo bem, não registrei o pagamento.");
-  }
   if (!pending && !write && !query) return null;
   if (pending && isPendingCancellation(text)) {
     return result("settle_card_invoice", "cancelled", "Tudo bem, não registrei o pagamento.");

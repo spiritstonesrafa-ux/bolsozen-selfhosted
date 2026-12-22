@@ -172,7 +172,7 @@ function preference(userId = "user-001", overrides: Row = {}) {
 function subscription(userId = "user-001", suffix = "1") {
   return {
     user_id: userId,
-    endpoint: `https://push.example/${suffix}`,
+    endpoint: `https://fcm.googleapis.com/fcm/send/${suffix}`,
     p256dh: `key-${suffix}`,
     auth: `auth-${suffix}`,
   };

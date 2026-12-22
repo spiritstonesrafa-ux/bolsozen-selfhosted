@@ -51,7 +51,7 @@ function cardsClient(supabase: AuthedClient): CardsClient {
 }
 
 export const creditCardNameSchema = z.string().trim().min(1).max(60);
-const creditCardIdSchema = z.string().uuid();
+const creditCardIdSchema = z.guid();
 
 export class CreditCardDomainError extends Error {
   constructor(

@@ -1,10 +1,12 @@
 import type { AuthedClient } from "@/lib/finance.server";
 import {
+  advanceDate,
   listCommitments,
   monthlyEquivalent,
   nextDueFromDay,
   updateCommitment,
   type CommitmentRow,
+  type Frequency,
 } from "@/lib/commitments.server";
 
 export type RecurringResolution =
@@ -100,22 +102,47 @@ export async function updateRecurringAmount(
 ) {
   return patchRecurring(supabase, row, { valor: amount });
 }
+function avoidAlreadyChargedPeriod(
+  candidate: string,
+  row: CommitmentRow,
+  frequency: Frequency,
+  dueDay: number,
+): string {
+  const last = row.last_charge_at;
+  if (!last) return candidate;
+  const samePeriod =
+    frequency === "weekly"
+      ? last === candidate
+      : frequency === "yearly"
+        ? last.slice(0, 4) === candidate.slice(0, 4)
+        : last.slice(0, 7) === candidate.slice(0, 7);
+  return samePeriod ? advanceDate(candidate, frequency, dueDay) : candidate;
+}
 export async function updateRecurringDay(supabase: AuthedClient, row: CommitmentRow, day: number) {
+  const frequency = (row.frequency ?? "monthly") as Frequency;
+  const next = avoidAlreadyChargedPeriod(nextRecurringDate(day, frequency), row, frequency, day);
   return patchRecurring(supabase, row, {
     dia_vencimento: day,
-    proxima_cobranca: nextRecurringDate(day, row.frequency ?? "monthly"),
+    proxima_cobranca: next,
   });
 }
 export async function pauseRecurring(supabase: AuthedClient, row: CommitmentRow) {
   return patchRecurring(supabase, row, { ativo: true, gerar_automaticamente: false });
 }
 export async function resumeRecurring(supabase: AuthedClient, row: CommitmentRow) {
+  const frequency = (row.frequency ?? "monthly") as Frequency;
+  const next = row.due_day
+    ? avoidAlreadyChargedPeriod(
+        nextRecurringDate(row.due_day, frequency),
+        row,
+        frequency,
+        row.due_day,
+      )
+    : undefined;
   return patchRecurring(supabase, row, {
     ativo: true,
     gerar_automaticamente: true,
-    ...(row.due_day
-      ? { proxima_cobranca: nextRecurringDate(row.due_day, row.frequency ?? "monthly") }
-      : {}),
+    ...(next ? { proxima_cobranca: next } : {}),
   });
 }
 export function recurringMonthlyEquivalent(row: CommitmentRow): number {

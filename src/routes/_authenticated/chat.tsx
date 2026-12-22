@@ -3,7 +3,7 @@ import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   Conversation,
@@ -138,21 +138,27 @@ function ChatWindow({
     if (!listening && voiceStatus === "Ouvindo...") setVoiceStatus("");
   }, [listening, voiceStatus]);
 
+  const transport = useMemo(
+    () =>
+      new DefaultChatTransport({
+        api: "/api/chat",
+        prepareSendMessagesRequest: ({ messages }) => ({
+          body: { messages: selectChatContext(messages) },
+        }),
+        fetch: async (url, options) => {
+          const { data } = await supabase.auth.getSession();
+          const headers = new Headers(options?.headers);
+          if (data.session) headers.set("Authorization", `Bearer ${data.session.access_token}`);
+          return fetch(url, { ...options, headers });
+        },
+      }),
+    [],
+  );
+
   const { messages, sendMessage, status } = useChat({
     id: "zen",
     messages: initialMessages,
-    transport: new DefaultChatTransport({
-      api: "/api/chat",
-      prepareSendMessagesRequest: ({ messages }) => ({
-        body: { messages: selectChatContext(messages) },
-      }),
-      fetch: async (url, options) => {
-        const { data } = await supabase.auth.getSession();
-        const headers = new Headers(options?.headers);
-        if (data.session) headers.set("Authorization", `Bearer ${data.session.access_token}`);
-        return fetch(url, { ...options, headers });
-      },
-    }),
+    transport,
     onFinish: ({ message }) => {
       const done = message.parts.filter(
         (part) =>
@@ -160,10 +166,17 @@ function ChatWindow({
           "state" in part &&
           (part as { state?: string }).state === "output-available",
       );
-      const edited = done.some((part) => part.type === "tool-editar_transacao");
-      const saved = done.some(
-        (part) => part.type !== "tool-buscar_lancamentos" && part.type !== "tool-editar_transacao",
-      );
+      const editTools = new Set(["tool-editar_transacao", "tool-editar_compromisso"]);
+      const saveTools = new Set([
+        "tool-registrar_transacao",
+        "tool-criar_meta",
+        "tool-guardar_na_meta",
+        "tool-criar_orcamento",
+        "tool-criar_compromisso",
+        "tool-registrar_pagamento_compromisso",
+      ]);
+      const edited = done.some((part) => editTools.has(part.type));
+      const saved = done.some((part) => saveTools.has(part.type));
       const historyAction = {
         label: "Ver histórico",
         onClick: () => void navigate({ to: "/historico" }),

@@ -31,7 +31,7 @@ import { findPendingRecurringClarification } from "@/lib/zen-recurring-clarifica
 import { isFreshExplicitFinancialIntent } from "@/lib/zen-pending-priority";
 import { createTransaction } from "@/lib/transaction-create.server";
 
-import { chatRateLimiter, validateChatBody } from "@/lib/chat-hardening.server";
+import { chatRateLimiter, MAX_RAW_BODY_BYTES, validateChatBody } from "@/lib/chat-hardening.server";
 import {
   applyTransactionPatch,
   describeTransaction,
@@ -170,7 +170,11 @@ export const Route = createFileRoute("/api/chat")({
 
         let body: unknown;
         try {
-          body = await request.json();
+          const rawBody = await request.text();
+          if (Buffer.byteLength(rawBody, "utf8") > MAX_RAW_BODY_BYTES) {
+            return new Response("Corpo da requisição excede o limite.", { status: 413 });
+          }
+          body = JSON.parse(rawBody);
         } catch {
           return new Response("Corpo da requisição inválido.", { status: 400 });
         }
@@ -183,13 +187,16 @@ export const Route = createFileRoute("/api/chat")({
           "chat:" +
           ([...uiMessages].reverse().find((m) => m.role === "user")?.id ?? crypto.randomUUID());
         if (last?.role === "user") {
-          await supabase
+          const { error: insertUserError } = await supabase
             .from("chat_messages")
             .insert({ user_id: user.id, role: "user", content: last.parts as never });
+          if (insertUserError) {
+            console.error("[CHAT_PERSIST_ERROR] role=user code=" + insertUserError.code);
+          }
         }
 
         const persistAssistantMessage = async (responseMessage: UIMessage) => {
-          await supabase.from("chat_messages").insert({
+          const { error: insertAssistantError } = await supabase.from("chat_messages").insert({
             user_id: user.id,
             role: "assistant",
             content: {
@@ -197,6 +204,9 @@ export const Route = createFileRoute("/api/chat")({
               metadata: responseMessage.metadata,
             } as never,
           });
+          if (insertAssistantError) {
+            console.error("[CHAT_PERSIST_ERROR] role=assistant code=" + insertAssistantError.code);
+          }
         };
 
         let activeCards: Awaited<ReturnType<typeof listCreditCards>> = [];
@@ -492,11 +502,20 @@ export const Route = createFileRoute("/api/chat")({
           }.`,
         ].join("\n");
 
+        const modelMessagesInput: UIMessage[] = uiMessages.flatMap((msg) => {
+          const textParts = msg.parts.filter(
+            (part): part is { type: "text"; text: string } =>
+              part.type === "text" && typeof part.text === "string",
+          );
+          if (textParts.length === 0) return [];
+          return [{ id: msg.id, role: msg.role, parts: textParts }];
+        });
+
         let realToolExecuted = false;
         const result = streamText({
           model: aiProvider.provider(aiProvider.model),
           system,
-          messages: await convertToModelMessages(uiMessages),
+          messages: await convertToModelMessages(modelMessagesInput),
           stopWhen: stepCountIs(8),
           onStepFinish: ({ toolResults }) => {
             if (toolResults.length > 0) {
@@ -545,7 +564,7 @@ export const Route = createFileRoute("/api/chat")({
                   .enum(["pix", "cash", "debit_card", "credit_card"])
                   .nullable()
                   .optional(),
-                card_id: z.string().uuid().nullable().optional().describe("ID interno do cartão"),
+                card_id: z.guid().nullable().optional().describe("ID interno do cartão"),
               }),
               execute: async (input) => {
                 const category = financialCategorySchema.safeParse(input.category);
@@ -880,7 +899,7 @@ export const Route = createFileRoute("/api/chat")({
                 "Registra o pagamento de um compromisso que venceu, criando o lançamento e avançando a próxima cobrança. Nunca duplica o mesmo período.",
               inputSchema: z.object({
                 id: z.string().describe("Id do compromisso"),
-                data: z.string().date().describe("Data prevista da ocorrência a pagar"),
+                data: z.iso.date().describe("Data prevista da ocorrência a pagar"),
                 parcela: z.number().int().positive().optional(),
               }),
               execute: async (input) => {
@@ -903,7 +922,7 @@ export const Route = createFileRoute("/api/chat")({
             criar_meta: tool({
               description: "Cria uma meta financeira de economia.",
               inputSchema: z.object({
-                title: z.string(),
+                title: z.string().trim().min(1).max(120),
                 target_amount: z.number().positive(),
               }),
               execute: async (input) => {
@@ -918,7 +937,7 @@ export const Route = createFileRoute("/api/chat")({
             }),
             guardar_na_meta: tool({
               description: "Adiciona um valor guardado em uma meta existente, usando o id da meta.",
-              inputSchema: z.object({ goal_id: z.string(), amount: z.number() }),
+              inputSchema: z.object({ goal_id: z.string(), amount: z.number().positive() }),
               execute: async (input) => {
                 const result = await adjustGoalBalance(
                   supabase,

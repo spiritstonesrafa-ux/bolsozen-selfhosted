@@ -7,7 +7,13 @@ import { createCspNonce } from "./lib/content-security-policy";
 const getSsrOptions = createIsomorphicFn().server(() => ({ nonce: createCspNonce() }));
 
 export const getRouter = () => {
-  const queryClient = new QueryClient();
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: {
+        staleTime: 30_000,
+      },
+    },
+  });
   const ssr = getSsrOptions();
 
   const router = createRouter({

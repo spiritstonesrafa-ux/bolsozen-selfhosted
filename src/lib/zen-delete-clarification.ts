@@ -1,4 +1,4 @@
-import { isPendingCancellation } from "@/lib/pending-action-safety";
+import { isPendingCancellation, wasPendingActionSuperseded } from "@/lib/pending-action-safety";
 
 export type DeleteConversationMessage = {
   role: "user" | "assistant";
@@ -17,6 +17,7 @@ const AMOUNT_FOLLOW_UP =
 const DELETE_WORDS =
   /\b(?:apagar|apague|apaga|excluir|exclua|exclui|remover|remova|remove|deletar|delete|deleta)\b/i;
 const AMBIGUITY_RESPONSE = /mais de um lan[cç]amento correspondente/i;
+const DELETE_COMPLETED = /exclu[ií]|n[aã]o exclu[ií]|n[aã]o est[aá] mais dispon[ií]vel|mudou/i;
 const VAGUE_CONFIRMATION = /^\s*(?:sim|ok|pode|isso|beleza)\s*[.!]?\s*$/i;
 
 function deleteTransactionId(metadata: unknown): string | null {
@@ -35,22 +36,15 @@ export function findPendingDeleteClarification(
       ? messages.length - 1
       : messages.length;
   const previousMessages = messages.slice(0, currentIndex);
-  const hasDeletePending = previousMessages.some(
-    (message) =>
-      (message.role === "assistant" && deleteTransactionId(message.metadata) !== null) ||
-      (message.role === "assistant" && AMBIGUITY_RESPONSE.test(message.text)),
-  );
-  if (isPendingCancellation(current) && hasDeletePending) return { kind: "cancelled" };
 
-  const ambiguityIndex = messages
-    .slice(0, currentIndex)
+  const ambiguityIndex = previousMessages
     .map((message, index) => ({ message, index }))
     .reverse()
     .find(
       ({ message }) => message.role === "assistant" && AMBIGUITY_RESPONSE.test(message.text),
     )?.index;
 
-  const confirmation = [...messages.slice(0, currentIndex)]
+  const confirmation = [...previousMessages]
     .map((message, index) => ({ message, index }))
     .reverse()
     .find(
@@ -61,27 +55,40 @@ export function findPendingDeleteClarification(
     confirmation !== undefined &&
     ambiguityIndex !== undefined &&
     ambiguityIndex > confirmation.index;
-  if (
-    confirmation &&
+
+  const confirmationIsActive =
+    confirmation !== undefined &&
     !hasNewerAmbiguity &&
-    messages
-      .slice(confirmation.index + 1, currentIndex)
+    !wasPendingActionSuperseded(messages, confirmation.index, currentIndex) &&
+    !previousMessages
+      .slice(confirmation.index + 1)
+      .some((message) => isPendingCancellation(message.text) || message.role === "assistant");
+
+  const ambiguityIsActive =
+    ambiguityIndex !== undefined &&
+    (confirmation === undefined || ambiguityIndex > confirmation.index) &&
+    !wasPendingActionSuperseded(messages, ambiguityIndex, currentIndex) &&
+    !previousMessages
+      .slice(ambiguityIndex + 1)
       .some(
         (message) =>
           isPendingCancellation(message.text) ||
-          (message.role === "assistant" && /n[aã]o exclu[ií]/i.test(message.text)),
-      )
-  ) {
-    return null;
+          (message.role === "assistant" && DELETE_COMPLETED.test(message.text)),
+      );
+
+  if (isPendingCancellation(current) && (confirmationIsActive || ambiguityIsActive)) {
+    return { kind: "cancelled" };
   }
-  if (confirmation && !hasNewerAmbiguity && VAGUE_CONFIRMATION.test(current)) {
+  if (confirmationIsActive && confirmation && VAGUE_CONFIRMATION.test(current)) {
     return {
       kind: "confirmation",
       transactionId: deleteTransactionId(confirmation.message.metadata)!,
     };
   }
 
-  if (ambiguityIndex === undefined || !AMOUNT_FOLLOW_UP.test(current)) return null;
+  if (ambiguityIndex === undefined || !ambiguityIsActive || !AMOUNT_FOLLOW_UP.test(current)) {
+    return null;
+  }
 
   const original = [...messages.slice(0, ambiguityIndex)]
     .reverse()

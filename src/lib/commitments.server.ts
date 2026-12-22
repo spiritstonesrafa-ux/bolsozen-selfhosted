@@ -59,19 +59,19 @@ export const commitmentInputSchema = z
     valor_total: positiveAmountSchema.optional(),
     gerar_automaticamente: z.boolean().optional(),
     payment_method: z.enum(["pix", "cash", "debit_card", "credit_card"]).nullable().optional(),
-    card_id: z.string().uuid().nullable().optional(),
+    card_id: z.guid().nullable().optional(),
   })
   .superRefine((input, ctx) => {
     if (input.payment_method === "credit_card" && !input.card_id) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["card_id"],
         message: "Crédito precisa de um cartão.",
       });
     }
     if (input.card_id && input.payment_method !== "credit_card") {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["card_id"],
         message: "Cartão só pode ser usado no crédito.",
       });
@@ -83,14 +83,14 @@ export const commitmentInputSchema = z
         input.total_parcelas
     ) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["valor_total"],
         message: "Cada parcela deve ter ao menos um centavo.",
       });
     }
     if (input.total_parcelas === undefined) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["total_parcelas"],
         message: "Parcelamentos precisam informar pelo menos 2 parcelas.",
       });
@@ -101,7 +101,7 @@ export const commitmentInputSchema = z
       input.parcela_atual > input.total_parcelas
     ) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["parcela_atual"],
         message: "A parcela atual nao pode ser maior que o total.",
       });
@@ -450,7 +450,7 @@ export const commitmentPatchSchema = z.object({
   gerar_automaticamente: z.boolean().optional(),
   ativo: z.boolean().optional(),
   payment_method: z.enum(["pix", "cash", "debit_card", "credit_card"]).nullable().optional(),
-  card_id: z.string().uuid().nullable().optional(),
+  card_id: z.guid().nullable().optional(),
 });
 
 export async function updateCommitment(
@@ -459,35 +459,65 @@ export async function updateCommitment(
   patch: z.infer<typeof commitmentPatchSchema>,
 ) {
   const changes: Record<string, unknown> = {};
-  if (patch.payment_method !== undefined || patch.card_id !== undefined) {
+  const needsInstallmentCheck =
+    patch.valor !== undefined ||
+    patch.parcela_atual !== undefined ||
+    patch.total_parcelas !== undefined;
+  if (patch.payment_method !== undefined || patch.card_id !== undefined || needsInstallmentCheck) {
     const { data: current, error: currentError } = await supabase
       .from("commitments")
-      .select("user_id, transaction_kind, payment_method, card_id")
+      .select(
+        "user_id, transaction_kind, payment_method, card_id, commitment_type, amount, installment_current, installment_total",
+      )
       .eq("id", id)
       .maybeSingle();
     if (currentError || !current) return { ok: false as const, erro: "Compromisso não encontrado" };
-    const currentPayment = current as unknown as {
+    const currentRow = current as unknown as {
       user_id: string;
       transaction_kind: "income" | "expense";
       payment_method: PaymentMethod | null;
       card_id: string | null;
+      commitment_type?: "installment" | "recurring";
+      amount?: number;
+      installment_current?: number | null;
+      installment_total?: number | null;
     };
-    const selection = validateCommitmentPayment({
-      kind: currentPayment.transaction_kind,
-      paymentMethod:
-        patch.payment_method !== undefined ? patch.payment_method : currentPayment.payment_method,
-      cardId:
-        patch.payment_method !== undefined && patch.payment_method !== "credit_card"
-          ? null
-          : patch.card_id !== undefined
-            ? patch.card_id
-            : currentPayment.card_id,
-    });
-    if (selection.paymentMethod === "credit_card" && selection.cardId) {
-      await assertActiveOwnedCreditCard(supabase, currentPayment.user_id, selection.cardId);
+    if (patch.payment_method !== undefined || patch.card_id !== undefined) {
+      const selection = validateCommitmentPayment({
+        kind: currentRow.transaction_kind,
+        paymentMethod:
+          patch.payment_method !== undefined ? patch.payment_method : currentRow.payment_method,
+        cardId:
+          patch.payment_method !== undefined && patch.payment_method !== "credit_card"
+            ? null
+            : patch.card_id !== undefined
+              ? patch.card_id
+              : currentRow.card_id,
+      });
+      if (selection.paymentMethod === "credit_card" && selection.cardId) {
+        await assertActiveOwnedCreditCard(supabase, currentRow.user_id, selection.cardId);
+      }
+      changes["payment_method"] = selection.paymentMethod;
+      changes["card_id"] = selection.cardId;
     }
-    changes["payment_method"] = selection.paymentMethod;
-    changes["card_id"] = selection.cardId;
+    if (needsInstallmentCheck && currentRow.commitment_type === "installment") {
+      const nextCurrent = patch.parcela_atual ?? currentRow.installment_current ?? 1;
+      const nextTotal = patch.total_parcelas ?? currentRow.installment_total;
+      if (nextTotal !== null && nextTotal !== undefined && nextCurrent > nextTotal) {
+        return {
+          ok: false as const,
+          erro: "A parcela atual não pode ser maior que o total de parcelas.",
+        };
+      }
+      if (
+        (patch.valor !== undefined || patch.total_parcelas !== undefined) &&
+        nextTotal !== null &&
+        nextTotal !== undefined
+      ) {
+        const nextAmount = patch.valor ?? Number(currentRow.amount ?? 0);
+        changes["installment_total_amount"] = Math.round(nextAmount * nextTotal * 100) / 100;
+      }
+    }
   }
   if (patch.descricao !== undefined) changes["description"] = patch.descricao;
   if (patch.categoria !== undefined) changes["category"] = patch.categoria;
@@ -683,7 +713,13 @@ export async function syncDueCommitments(supabase: AuthedClient, userId: string)
       if (++generated > 24)
         throw new Error("Há mais vencimentos pendentes. Atualize para concluir a sincronização.");
       const result = await chargeCommitment(supabase, userId, cursor, cursor.next_charge_at);
-      if (!result.ok) throw new Error(result.erro);
+      if (!result.ok) {
+        if (/desativad|indispon[ií]vel/i.test(result.erro)) {
+          console.warn("[COMMITMENT_SYNC_SKIPPED] inactive_card");
+          break;
+        }
+        throw new Error(result.erro);
+      }
       if (!result.duplicado) gerados.push(cursor.description);
       cursor = {
         ...cursor,

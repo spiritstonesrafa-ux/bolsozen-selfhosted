@@ -4,8 +4,8 @@ import ts from "typescript";
 
 const source = fs
   .readFileSync("src/lib/financial-recurring-engine.server.ts", "utf8")
-  .replace(/^import[\\s\\S]*?;\\s*/m, "");
-const prelude = `const listCommitments=()=>[]; const nextDueFromDay=(day)=>String(day); const updateCommitment=()=>({}); const monthlyEquivalent=(row)=>{ const amount=Number(row.amount); if(row.frequency==='weekly') return amount*4.33; if(row.frequency==='quarterly') return amount/3; if(row.frequency==='yearly') return amount/12; return amount; };`;
+  .replace(/^import[\s\S]*?;\s*/gm, "");
+const prelude = `const advanceDate=(d)=>d; const listCommitments=()=>[]; const nextDueFromDay=(day)=>String(day); const updateCommitment=()=>({}); const monthlyEquivalent=(row)=>{ const amount=Number(row.amount); if(row.frequency==='weekly') return amount*4.33; if(row.frequency==='quarterly') return amount/3; if(row.frequency==='yearly') return amount/12; return amount; };`;
 const output = ts.transpileModule(
   prelude +
     source +

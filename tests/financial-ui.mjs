@@ -105,87 +105,100 @@ const browser = await chromium.launch({
   headless: true,
 });
 try {
-  for (let i = 0; i < 1; i++) {
-    const page = await browser.newPage({
-      viewport: { width: 390, height: 844 },
-      isMobile: true,
-      serviceWorkers: "block",
-    });
-    await page.route("**/*", (route) => {
-      const url = route.request().url();
-      if (url.startsWith(origin)) return route.continue();
-      if (url.includes("example.supabase.co/auth"))
-        return route.fulfill({ json: user, headers: { "access-control-allow-origin": "*" } });
-      return route.abort();
-    });
-    page.on("pageerror", (e) => console.log("error", e.message.slice(0, 110)));
-    page.on("response", (r) => {
-      if (r.status() >= 400) console.log("status", r.status(), r.url().split("?")[0]);
-    });
-    const exp = Math.ceil(Date.now() / 1000) + 3600;
-    const b64 = (x) => Buffer.from(JSON.stringify(x)).toString("base64url");
-    const session = {
-      user,
-      expires_at: exp,
-      expires_in: 3600,
-      refresh_token: "mock",
-      access_token: [
-        b64({ alg: "HS256", typ: "JWT" }),
-        b64({ sub: user.id, exp, role: "authenticated" }),
-        "dGVzdA",
-      ].join("."),
-    };
-    await page.addInitScript(
-      (s) => localStorage.setItem("sb-example-auth-token", JSON.stringify(s)),
-      session,
-    );
-    page.setDefaultTimeout(16000);
-    await page.goto(origin + "/historico");
-    await page.getByText(/Saldo do período:.*201/).waitFor();
-    revision++;
-    await page.getByRole("button", { name: "Carregar mais" }).click();
-    await page.getByRole("button", { name: "Atualizar histórico" }).click();
-    await page.getByRole("button", { name: "Carregar mais" }).click();
-    await page.getByText("Teste 200", { exact: true }).waitFor();
-    await page.getByLabel("Buscar no histórico").fill("Teste 200");
-    await page.getByText("Teste 199", { exact: true }).waitFor({ state: "hidden" });
-    await page.getByText("Teste 200", { exact: true }).waitFor();
-    console.log("PASS history total, paging and search");
-    await page.goto(origin + "/metas");
-    await page.getByRole("button", { name: /50,00/ }).first().click();
-    await page.getByRole("button", { name: "Confirmar o mesmo aporte" }).waitFor();
-    await page.reload();
-    await page.getByRole("button", { name: "Confirmar o mesmo aporte" }).click();
-    await page.getByText("Conquistada", { exact: true }).waitFor();
-    console.log("Goal after ambiguous failure + retry", keys.size, goal.saved_amount);
-    offline = true;
-    await page.reload();
-    page.setDefaultTimeout(35000);
-    await page.getByText(/Não consegui atualizar suas metas/).waitFor();
-    if (await page.getByText(/Nenhuma meta ainda/).count()) throw Error("False empty state");
-    offline = false;
-    await page.getByRole("button", { name: "Tentar novamente" }).click();
-    await page.getByText("Viagem", { exact: true }).first().waitFor();
-    console.log("PASS goals retry");
-    await page.goto(origin + "/agenda");
-    const retry = page.getByRole("button", { name: "Tentar novamente" });
-    await retry.waitFor();
-    fail = false;
-    await retry.click();
-    await page.getByText(/Você ainda não tem compromissos/).waitFor();
-    console.log("PASS agenda retry");
-    await page.goto(origin + "/chat");
-    await page.getByLabel("Mensagem para o Zen").fill("Quanto gastei no Pix nos últimos 7 dias?");
-    await page.locator("button[type=submit]:enabled").first().click();
-    await page
-      .getByText(/Você gastou.*0,00.*últimos 7 dias/)
-      .first()
-      .waitFor();
-    if (writes.length || keys.size !== 1 || goal.saved_amount !== 100)
-      throw Error("Unexpected financial write");
-    console.log("PASS no insert in chat and only one goal contribution");
-    await page.close();
+  let ready = false;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      const res = await fetch(origin + "/auth");
+      if (res.ok) {
+        ready = true;
+        break;
+      }
+    } catch {
+      /* waiting for server startup */
+    }
+    await new Promise((r) => setTimeout(r, 500));
   }
+  if (!ready) throw new Error("Local server did not become ready on " + origin);
+
+  const page = await browser.newPage({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    serviceWorkers: "block",
+  });
+  await page.route("**/*", (route) => {
+    const url = route.request().url();
+    if (url.startsWith(origin)) return route.continue();
+    if (url.includes("example.supabase.co/auth"))
+      return route.fulfill({ json: user, headers: { "access-control-allow-origin": "*" } });
+    return route.abort();
+  });
+  page.on("pageerror", (e) => console.log("error", e.message.slice(0, 110)));
+  page.on("response", (r) => {
+    if (r.status() >= 400) console.log("status", r.status(), r.url().split("?")[0]);
+  });
+  const exp = Math.ceil(Date.now() / 1000) + 3600;
+  const b64 = (x) => Buffer.from(JSON.stringify(x)).toString("base64url");
+  const session = {
+    user,
+    expires_at: exp,
+    expires_in: 3600,
+    refresh_token: "mock",
+    access_token: [
+      b64({ alg: "HS256", typ: "JWT" }),
+      b64({ sub: user.id, exp, role: "authenticated" }),
+      "dGVzdA",
+    ].join("."),
+  };
+  await page.addInitScript(
+    (s) => localStorage.setItem("sb-example-auth-token", JSON.stringify(s)),
+    session,
+  );
+  page.setDefaultTimeout(16000);
+  await page.goto(origin + "/historico");
+  await page.getByText(/Saldo do período:.*201/).waitFor();
+  revision++;
+  await page.getByRole("button", { name: "Carregar mais" }).click();
+  await page.getByRole("button", { name: "Atualizar histórico" }).click();
+  await page.getByRole("button", { name: "Carregar mais" }).click();
+  await page.getByText("Teste 200", { exact: true }).waitFor();
+  await page.getByLabel("Buscar no histórico").fill("Teste 200");
+  await page.getByText("Teste 199", { exact: true }).waitFor({ state: "hidden" });
+  await page.getByText("Teste 200", { exact: true }).waitFor();
+  console.log("PASS history total, paging and search");
+  await page.goto(origin + "/metas");
+  await page.getByRole("button", { name: /50,00/ }).first().click();
+  await page.getByRole("button", { name: "Confirmar o mesmo aporte" }).waitFor();
+  await page.reload();
+  await page.getByRole("button", { name: "Confirmar o mesmo aporte" }).click();
+  await page.getByText("Conquistada", { exact: true }).waitFor();
+  console.log("Goal after ambiguous failure + retry", keys.size, goal.saved_amount);
+  offline = true;
+  await page.reload();
+  page.setDefaultTimeout(35000);
+  await page.getByText(/Não consegui atualizar suas metas/).waitFor();
+  if (await page.getByText(/Nenhuma meta ainda/).count()) throw Error("False empty state");
+  offline = false;
+  await page.getByRole("button", { name: "Tentar novamente" }).click();
+  await page.getByText("Viagem", { exact: true }).first().waitFor();
+  console.log("PASS goals retry");
+  await page.goto(origin + "/agenda");
+  const retry = page.getByRole("button", { name: "Tentar novamente" });
+  await retry.waitFor();
+  fail = false;
+  await retry.click();
+  await page.getByText(/Você ainda não tem compromissos/).waitFor();
+  console.log("PASS agenda retry");
+  await page.goto(origin + "/chat");
+  await page.getByLabel("Mensagem para o Zen").fill("Quanto gastei no Pix nos últimos 7 dias?");
+  await page.locator("button[type=submit]:enabled").first().click();
+  await page
+    .getByText(/Você gastou.*0,00.*últimos 7 dias/)
+    .first()
+    .waitFor();
+  if (writes.length || keys.size !== 1 || goal.saved_amount !== 100)
+    throw Error("Unexpected financial write");
+  console.log("PASS no insert in chat and only one goal contribution");
+  await page.close();
 } finally {
   await browser.close();
   server.kill();

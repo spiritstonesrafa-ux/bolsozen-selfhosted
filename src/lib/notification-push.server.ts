@@ -1,4 +1,5 @@
 import webpush from "web-push";
+import { isAllowedPushEndpointUrl } from "./notification-validation.ts";
 
 export const PUSH_REQUEST_TIMEOUT_MS = 20_000;
 
@@ -78,6 +79,13 @@ export function sendNotification(
   subscription: StoredPushSubscription,
   payload: TestNotificationPayload,
 ): Promise<PushSendResult> {
+  if (!isAllowedPushEndpointUrl(subscription.endpoint)) {
+    return Promise.resolve({
+      ok: false,
+      kind: "other-failure",
+      message: "Endpoint de notificação não permitido.",
+    });
+  }
   const config = getVapidConfig();
   if (!config) {
     console.warn("PUSH_CONFIG_FAILURE");
