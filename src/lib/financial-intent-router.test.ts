@@ -47,9 +47,13 @@ function mockSupabase(options: { latestTransaction?: Record<string, unknown> } =
   const updateTables: string[] = [];
   const builder = (table: string) => {
     let operation = "select";
+    let operationId: string | undefined;
     const chain: Record<string, (...args: never[]) => unknown> = {
       select: () => chain,
-      eq: () => chain,
+      eq: (key: string, value: string) => {
+        if (key === "operation_id") operationId = value;
+        return chain;
+      },
       neq: () => chain,
       gte: () => chain,
       lte: () => chain,
@@ -74,28 +78,30 @@ function mockSupabase(options: { latestTransaction?: Record<string, unknown> } =
                     created_at: "",
                     updated_at: "",
                   }
-                : table === "commitments"
-                  ? {
-                      id: "commitment-1",
-                      user_id: "user-1",
-                      commitment_type: "installment",
-                      transaction_kind: "expense",
-                      description: "ps5",
-                      category: "Outros",
-                      amount: 360,
-                      frequency: "monthly",
-                      due_day: null,
-                      installment_total: 8,
-                      installment_current: 1,
-                      installment_total_amount: 2880,
-                      first_charge_at: "2026-08-18",
-                      next_charge_at: "2026-08-18",
-                      auto_generate: true,
-                      active: true,
-                      payment_method: "credit_card",
-                      card_id: cards[0]!.id,
-                    }
-                  : null,
+                : table === "commitments" && operationId
+                  ? (inserts.find((r) => r["operation_id"] === operationId) ?? null)
+                  : table === "commitments"
+                    ? {
+                        id: "commitment-1",
+                        user_id: "user-1",
+                        commitment_type: "installment",
+                        transaction_kind: "expense",
+                        description: "ps5",
+                        category: "Outros",
+                        amount: 360,
+                        frequency: "monthly",
+                        due_day: null,
+                        installment_total: 8,
+                        installment_current: 1,
+                        installment_total_amount: 2880,
+                        first_charge_at: "2026-08-18",
+                        next_charge_at: "2026-08-18",
+                        auto_generate: true,
+                        active: true,
+                        payment_method: "credit_card",
+                        card_id: cards[0]!.id,
+                      }
+                    : null,
           error: null,
         }),
       single: () => Promise.resolve({ data: null, error: null }),
@@ -125,7 +131,24 @@ function mockSupabase(options: { latestTransaction?: Record<string, unknown> } =
     inserts,
     updates: () => updates,
     updatesFor: (table: string) => updateTables.filter((value) => value === table).length,
-    supabase: { from: (table: string) => builder(table) } as never,
+    supabase: {
+      from: (table: string) => builder(table),
+      async rpc(
+        _name: string,
+        {
+          p_request: r,
+        }: {
+          p_request: { purchase: Record<string, unknown>; transaction?: Record<string, unknown> };
+        },
+      ) {
+        const replayed = inserts.some((x) => x["operation_id"] === r.purchase["operation_id"]);
+        if (!replayed) {
+          inserts.push(r.purchase);
+          if (r.transaction) inserts.push(r.transaction);
+        }
+        return { data: { id: "commitment-1", tx: "transaction-1", replayed }, error: null };
+      },
+    } as never,
   };
 }
 
@@ -627,7 +650,15 @@ describe("deterministic expense routing signals", () => {
   ])(
     "routes payment correction through the editor without a pending installment: %s",
     async (text) => {
-      const mock = mockSupabase({ latestTransaction: editableLatestTransaction() });
+      const latestTransaction = editableLatestTransaction();
+      if (text.includes("não no Pix"))
+        Object.assign(latestTransaction, {
+          payment_method: "pix",
+          card_id: null,
+          billing_closing_date: null,
+          billing_due_date: null,
+        });
+      const mock = mockSupabase({ latestTransaction });
       const result = await routeFinancialIntent({
         text,
         supabase: mock.supabase,
@@ -688,4 +719,34 @@ describe("deterministic expense routing signals", () => {
   ])("keeps non-fuel object from becoming fuel: %s", (text) => {
     expect(categoryFor(text, false)).not.toBe("Combustível");
   });
+});
+
+it("replays an installment message by operation ID without another write", async () => {
+  const mock = mockSupabase();
+  const input = {
+    text: "Comprei um celular, foi 1500 em 10x no CARD_A",
+    supabase: mock.supabase,
+    userId: "user-1",
+    cards,
+    operationId: "chat:test-1",
+  };
+  await routeFinancialIntent(input);
+  const replay = await routeFinancialIntent(input);
+  expect(mock.inserts).toHaveLength(2);
+  expect(replay).toMatchObject({
+    handled: true,
+    intent: "create_installment",
+    response: expect.stringMatching(/já estava cadastrado/),
+  });
+});
+it("does not rewrite the historical cycle for a payment already selected", async () => {
+  const mock = mockSupabase({ latestTransaction: editableLatestTransaction() });
+  const result = await routeFinancialIntent({
+    text: "foi no cartão CARD_A, não no Pix",
+    supabase: mock.supabase,
+    userId: "user-1",
+    cards,
+  });
+  expect(result).toMatchObject({ intent: "edit_transaction_payment" });
+  expect(mock.updates()).toBe(0);
 });

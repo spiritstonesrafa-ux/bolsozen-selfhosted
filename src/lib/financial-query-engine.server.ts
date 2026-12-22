@@ -1,3 +1,4 @@
+import { readAllById } from "./read-pages.server";
 import type { AuthedClient } from "@/lib/finance.server";
 
 export type FinancialQueryPeriod = {
@@ -26,17 +27,19 @@ async function loadRows(
   kind: "income" | "expense",
   category?: string,
 ): Promise<FinancialQueryRow[]> {
-  let query = supabase
-    .from("transactions")
-    .select("kind, amount, category, description, occurred_at")
-    .eq("kind", kind)
-    .gte("occurred_at", period.start)
-    .lte("occurred_at", period.end)
-    .order("amount", { ascending: false });
-  if (category) query = query.eq("category", category);
-  const { data, error } = await query;
-  if (error) throw error;
-  return (data ?? []) as FinancialQueryRow[];
+  const rows = await readAllById((after) => {
+    let query = supabase
+      .from("transactions")
+      .select("id,kind, amount, category, description, occurred_at", { count: "exact" })
+      .eq("kind", kind)
+      .gte("occurred_at", period.start)
+      .lte("occurred_at", period.end)
+      .order("id")
+      .limit(1000);
+    if (category) query = query.eq("category", category);
+    return after ? query.gt("id", after) : query;
+  });
+  return rows.sort((a, b) => Number(b.amount) - Number(a.amount)) as FinancialQueryRow[];
 }
 
 export async function categoryTotal(

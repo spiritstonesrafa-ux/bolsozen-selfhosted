@@ -102,7 +102,10 @@ export function resolveBillingCycle(input: {
     resolveValidDay(closingParts.year, closingParts.month, closingDay),
   );
   const dueParts =
-    dueDay > closingDay ? closingParts : addMonth(closingParts.year, closingParts.month);
+    resolveValidDay(closingParts.year, closingParts.month, dueDay) >
+    resolveValidDay(closingParts.year, closingParts.month, closingDay)
+      ? closingParts
+      : addMonth(closingParts.year, closingParts.month);
   const dueDate = civilDate(
     dueParts.year,
     dueParts.month,

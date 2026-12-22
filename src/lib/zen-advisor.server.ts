@@ -1,3 +1,4 @@
+import { readAllById } from "./read-pages.server";
 import type { AuthedClient } from "@/lib/finance.server";
 import { monthRange, previousMonthRange } from "@/lib/finance.server";
 import { commitmentsSummary } from "@/lib/commitments.server";
@@ -15,13 +16,16 @@ function daysLeftInMonth(): number {
 }
 
 async function rangeTotals(supabase: AuthedClient, start: string, end: string) {
-  const { data } = await supabase
-    .from("transactions")
-    .select("kind, amount, category")
-    .gte("occurred_at", start)
-    .lte("occurred_at", end);
-
-  const rows = data ?? [];
+  const rows = await readAllById((after) => {
+    const q = supabase
+      .from("transactions")
+      .select("id,kind,amount,category", { count: "exact" })
+      .gte("occurred_at", start)
+      .lte("occurred_at", end)
+      .order("id")
+      .limit(1000);
+    return after ? q.gt("id", after) : q;
+  });
   const income = rows.filter((r) => r.kind === "income").reduce((s, r) => s + Number(r.amount), 0);
   const expense = rows
     .filter((r) => r.kind === "expense")
@@ -54,12 +58,22 @@ export async function installmentLoad(supabase: AuthedClient) {
 }
 
 /** Panorama financeiro do mês atual, com sobra estimada e metas. */
+function advisorGoals(supabase: AuthedClient) {
+  return readAllById((after) => {
+    const q = supabase
+      .from("goals")
+      .select("id,title,target_amount,saved_amount,completed", { count: "exact" })
+      .order("id")
+      .limit(1000);
+    return after ? q.gt("id", after) : q;
+  });
+}
 export async function financialSnapshot(supabase: AuthedClient) {
   const [totals, load, compromissos, goalsRes] = await Promise.all([
     monthTotals(supabase),
     installmentLoad(supabase),
     commitmentsSummary(supabase),
-    supabase.from("goals").select("id, title, target_amount, saved_amount, completed"),
+    advisorGoals(supabase),
   ]);
 
   const categorias = [...totals.byCategory.entries()]
@@ -87,7 +101,7 @@ export async function financialSnapshot(supabase: AuthedClient) {
     comprometido_no_proximo_mes: comprometidoProximoMes,
     sobra_apos_gastos_fixos: totals.income - comprometidoProximoMes,
 
-    metas: (goalsRes.data ?? []).map((g) => ({
+    metas: goalsRes.map((g) => ({
       id: g.id,
       titulo: g.title,
       alvo: Number(g.target_amount),
@@ -172,19 +186,18 @@ export async function projectGoal(
   supabase: AuthedClient,
   input: { valor_mensal: number; meta_id?: string | undefined; termo?: string | undefined },
 ) {
-  const { data } = await supabase
-    .from("goals")
-    .select("id, title, target_amount, saved_amount, completed");
-  const goals = data ?? [];
-
-  const alvo =
-    (input.meta_id ? goals.find((g) => g.id === input.meta_id) : undefined) ??
-    (input.termo
-      ? goals.find((g) => g.title.toLowerCase().includes(input.termo!.toLowerCase()))
-      : undefined) ??
-    goals.find((g) => !g.completed) ??
-    goals[0];
-
+  const goals = await advisorGoals(supabase);
+  const term = input.termo?.toLowerCase().trim();
+  const matches = goals.filter((g) => g.title.toLowerCase().includes(term ?? ""));
+  const exact = matches.filter((g) => g.title.toLowerCase().trim() === term);
+  const candidates = exact.length ? exact : matches;
+  if (!input.meta_id && term && candidates.length > 1)
+    return { ok: false, erro: "Há mais de uma meta. Especifique o nome." };
+  const alvo = input.meta_id
+    ? goals.find((g) => g.id === input.meta_id)
+    : term
+      ? candidates[0]
+      : (goals.find((g) => !g.completed) ?? goals[0]);
   if (!alvo) return { ok: false, erro: "Nenhuma meta cadastrada" };
 
   const falta = Math.max(0, Number(alvo.target_amount) - Number(alvo.saved_amount));

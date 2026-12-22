@@ -1,3 +1,5 @@
+import { listCommitments, serializeCommitment } from "./commitments.server";
+import { readAllById } from "./read-pages.server";
 import { z } from "zod";
 import type { AuthedClient } from "@/lib/finance.server";
 import { monthRange } from "@/lib/finance.server";
@@ -9,7 +11,11 @@ import {
 import type { PaymentMethod } from "@/lib/payment-methods";
 import { validateTransactionPayment } from "@/lib/transaction-payment.server";
 import { resolveBillingSnapshot } from "@/lib/billing-snapshot.server";
-import { assertPostCutoverCashMovement } from "@/lib/cash-balance.server";
+import {
+  assertPostCutoverCashDate,
+  getCashBalanceSettings,
+  localDateAtActivation,
+} from "@/lib/cash-balance.server";
 import { sanitizePostgrestSearchTerm } from "@/lib/postgrest-search.server";
 
 /**
@@ -51,6 +57,7 @@ export const EDITABLE_COLUMNS = [
 
 export type TransactionRow = {
   id: string;
+  created_at?: string;
   kind: string;
   amount: number | string;
   category: string;
@@ -68,7 +75,7 @@ export type TransactionRow = {
 };
 
 const SELECT =
-  "id, kind, amount, category, description, occurred_at, parceled, installment_number, installment_total, installment_total_amount, payment_method, card_id, commitment_id, billing_closing_date, billing_due_date";
+  "id, created_at, kind, amount, category, description, occurred_at, parceled, installment_number, installment_total, installment_total_amount, payment_method, card_id, commitment_id, billing_closing_date, billing_due_date";
 
 export async function listRecentTransactions(
   supabase: AuthedClient,
@@ -125,7 +132,7 @@ export async function applyTransactionPatch(
   supabase: AuthedClient,
   userId: string,
   id: string,
-  patch: TransactionPatch,
+  patch: Omit<TransactionPatch, "category"> & { category?: string | undefined },
 ): Promise<
   | { ok: false; erro: string }
   | { ok: true; antes: TransactionRow; depois: TransactionRow; alterados: string[] }
@@ -149,6 +156,17 @@ export async function applyTransactionPatch(
   ) {
     return { ok: false, erro: INSTALLMENT_AMOUNT_EDIT_UNSUPPORTED };
   }
+  if (
+    current.parceled &&
+    ((patch.amount !== undefined && patch.amount !== Number(current.amount)) ||
+      (patch.kind !== undefined && patch.kind !== current.kind))
+  )
+    return {
+      ok: false,
+      erro: "Lançamentos parcelados só permitem editar descrição, categoria ou data.",
+    };
+  if (current.card_id && patch.kind === "income")
+    return { ok: false, erro: "Compra no cartão não pode ser alterada para receita." };
   const nextTotal = patch.installment_total ?? current.installment_total ?? null;
   const nextCurrent = patch.installment_number ?? current.installment_number ?? 1;
   const isParceled = patch.parceled ?? current.parceled ?? nextTotal !== null;
@@ -171,9 +189,9 @@ export async function applyTransactionPatch(
   let nextCardId = current.card_id ?? null;
   let paymentChanged = false;
   if (
-    patch.payment_method !== undefined ||
-    patch.card_id !== undefined ||
-    patch.kind !== undefined
+    (patch.payment_method !== undefined && patch.payment_method !== nextPaymentMethod) ||
+    (patch.card_id !== undefined && patch.card_id !== nextCardId) ||
+    changes["kind"] !== undefined
   ) {
     const selection = await validateTransactionPayment(supabase, userId, {
       kind: (patch.kind ?? current.kind) as "income" | "expense",
@@ -196,8 +214,7 @@ export async function applyTransactionPatch(
   }
 
   const nextOccurredAt = patch.occurred_at ?? current.occurred_at;
-  const billingChanged =
-    paymentChanged || patch.occurred_at !== undefined || patch.kind !== undefined;
+  const billingChanged = paymentChanged || nextOccurredAt !== current.occurred_at;
   if (billingChanged) {
     const billing = await resolveBillingSnapshot(
       supabase,
@@ -215,12 +232,26 @@ export async function applyTransactionPatch(
   }
 
   try {
-    await assertPostCutoverCashMovement(supabase, userId, {
-      kind: (patch.kind ?? current.kind) as "income" | "expense",
-      amount: patch.amount ?? Number(current.amount),
-      paymentMethod: nextPaymentMethod,
-      occurredAt: nextOccurredAt,
-    });
+    if (billingChanged || changes["amount"] !== undefined) {
+      const settings = await getCashBalanceSettings(supabase, userId);
+      if (
+        settings &&
+        current.created_at &&
+        Date.parse(current.created_at) < Date.parse(settings.activated_at) &&
+        nextPaymentMethod !== "credit_card" &&
+        nextOccurredAt >= localDateAtActivation(settings.activated_at)
+      )
+        return {
+          ok: false,
+          erro: "Este lançamento é anterior à abertura do caixa. Confira o saldo inicial antes de registrar outra movimentação.",
+        };
+      assertPostCutoverCashDate(settings, {
+        kind: (patch.kind ?? current.kind) as "income" | "expense",
+        amount: patch.amount ?? Number(current.amount),
+        paymentMethod: nextPaymentMethod,
+        occurredAt: nextOccurredAt,
+      });
+    }
   } catch (error) {
     return {
       ok: false,
@@ -242,7 +273,7 @@ export async function applyTransactionPatch(
     .select(SELECT)
     .maybeSingle();
 
-  if (error) return { ok: false, erro: error.message };
+  if (error || !after) return { ok: false, erro: error?.message ?? "Lançamento não encontrado." };
 
   return {
     ok: true,
@@ -254,13 +285,16 @@ export async function applyTransactionPatch(
 
 export async function monthTotals(supabase: AuthedClient) {
   const range = monthRange();
-  const { data } = await supabase
-    .from("transactions")
-    .select("kind, amount, category")
-    .gte("occurred_at", range.start)
-    .lte("occurred_at", range.end);
-
-  const rows = data ?? [];
+  const rows = await readAllById((after) => {
+    const query = supabase
+      .from("transactions")
+      .select("id,kind,amount,category", { count: "exact" })
+      .gte("occurred_at", range.start)
+      .lte("occurred_at", range.end)
+      .order("id")
+      .limit(1000);
+    return after ? query.gt("id", after) : query;
+  });
   const income = rows.filter((r) => r.kind === "income").reduce((s, r) => s + Number(r.amount), 0);
   const expense = rows
     .filter((r) => r.kind === "expense")
@@ -290,39 +324,17 @@ export function describeTransaction(row: TransactionRow): string {
 
 /** Lista as compras parceladas para consultas do tipo "quantas parcelas faltam". */
 export async function listInstallments(supabase: AuthedClient, term?: string) {
-  let query = supabase
-    .from("transactions")
-    .select(SELECT)
-    .eq("parceled", true)
-    .order("occurred_at", { ascending: false })
-    .limit(50);
-
-  const cleaned = sanitizePostgrestSearchTerm(term ?? "");
-  if (cleaned) {
-    const like = `%${cleaned}%`;
-    query = query.or(`description.ilike.${like},category.ilike.${like}`);
-  }
-
-  const { data } = await query;
-  const rows = (data ?? []) as unknown as TransactionRow[];
-
-  return rows.map((row) => {
-    const total = row.installment_total ?? 0;
-    const current = row.installment_number ?? 1;
-    const amount = Number(row.amount);
-    return {
-      id: row.id,
-      descricao: row.description || row.category,
-      categoria: row.category,
-      valor_parcela: amount,
-      parcela_atual: current,
-      total_parcelas: total,
-      parcelas_restantes: Math.max(0, total - current),
-      valor_restante: Math.max(0, total - current) * amount,
-      valor_total: row.installment_total_amount
-        ? Number(row.installment_total_amount)
-        : total * amount,
-      data: row.occurred_at,
-    };
-  });
+  const rows = await listCommitments(supabase, { term });
+  return rows
+    .filter((row) => row.commitment_type === "installment")
+    .map((row) => {
+      const info = serializeCommitment(row);
+      return {
+        ...info,
+        valor_parcela: info.valor,
+        parcelas_restantes: info.parcelas_restantes ?? 0,
+        valor_restante: info.valor_restante ?? 0,
+        data: row.next_charge_at,
+      };
+    });
 }

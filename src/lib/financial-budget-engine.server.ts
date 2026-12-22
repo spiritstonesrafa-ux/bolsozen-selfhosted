@@ -1,3 +1,4 @@
+import { readAllById } from "./read-pages.server";
 import type { AuthedClient } from "@/lib/finance.server";
 import { getLocalDateString } from "@/lib/local-date";
 import {
@@ -208,16 +209,20 @@ export async function calculateBudgetSpent(
   userId: string,
   budget: CategoryBudget,
 ): Promise<number> {
-  const { data, error } = await supabase
-    .from("transactions")
-    .select("amount")
-    .eq("user_id", userId)
-    .eq("kind", "expense")
-    .eq("category", budget.category)
-    .gte("occurred_at", budget.periodStart)
-    .lt("occurred_at", budgetPeriodEnd(budget.periodStart));
-  if (error) throw error;
-  return (data ?? []).reduce((sum, row) => sum + Number(row.amount), 0);
+  const rows = await readAllById((after) => {
+    const query = supabase
+      .from("transactions")
+      .select("id, amount", { count: "exact" })
+      .eq("user_id", userId)
+      .eq("kind", "expense")
+      .eq("category", budget.category)
+      .gte("occurred_at", budget.periodStart)
+      .lt("occurred_at", budgetPeriodEnd(budget.periodStart))
+      .order("id")
+      .limit(1000);
+    return after ? query.gt("id", after) : query;
+  });
+  return rows.reduce((sum, row) => sum + Math.round(Number(row.amount) * 100), 0) / 100;
 }
 
 export async function getBudgetProgress(

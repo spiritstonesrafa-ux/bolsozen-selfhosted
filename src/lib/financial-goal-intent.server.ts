@@ -117,7 +117,9 @@ export async function routeGoalIntent({
   text,
   supabase,
   userId,
+  operationId,
 }: {
+  operationId?: string;
   text: string;
   supabase: AuthedClient;
   userId: string;
@@ -202,10 +204,19 @@ export async function routeGoalIntent({
   if (contribute || withdraw) {
     const amount = amounts[0];
     const result = contribute
-      ? await contributeToGoal(supabase, userId, goal.id, amount ?? 0)
-      : await withdrawFromGoal(supabase, userId, goal.id, amount ?? 0);
+      ? await contributeToGoal(supabase, userId, goal.id, amount ?? 0, operationId)
+      : await withdrawFromGoal(supabase, userId, goal.id, amount ?? 0, operationId);
     if (result.status !== "ok")
       return operationError(contribute ? "contribute_goal" : "withdraw_goal", result);
+    if (result.replayed)
+      return direct(
+        contribute ? "contribute_goal" : "withdraw_goal",
+        "update",
+        "Essa operação já foi registrada. Saldo atual da meta: " +
+          money(result.goal.saved_amount) +
+          ".",
+        goal.id,
+      );
     const action = contribute ? "Adicionei" : "Retirei";
     return direct(
       contribute ? "contribute_goal" : "withdraw_goal",

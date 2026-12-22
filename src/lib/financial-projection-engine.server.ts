@@ -2,6 +2,7 @@ import type { AuthedClient } from "@/lib/finance.server";
 import { getMonthlyFinancialSummary } from "@/lib/financial-analytics-engine.server";
 import {
   advanceDate,
+  installmentAmountFor,
   listCommitments,
   type CommitmentRow,
   type Frequency,
@@ -98,7 +99,7 @@ function finalizeWindow(window: KnownProjectionWindow): KnownProjectionWindow {
     ...window,
     items,
     count: items.length,
-    total: items.reduce((sum, item) => sum + item.amount, 0),
+    total: items.reduce((sum, item) => sum + Math.round(item.amount * 100), 0) / 100,
   };
 }
 
@@ -110,7 +111,7 @@ function occurrenceItem(
   return {
     commitmentId: row.id,
     date,
-    amount: Number(row.amount),
+    amount: installmentAmountFor(row, installmentNumber ?? undefined),
     description: row.description,
     category: row.category,
     kind: "expense",
@@ -211,7 +212,8 @@ export function buildKnownProjection(
     monthEndKnownProjection: {
       currentMonthResult,
       knownRemainingExpenses: remainingCurrentMonth.total,
-      resultAfterKnownCommitments: currentMonthResult - remainingCurrentMonth.total,
+      resultAfterKnownCommitments:
+        Math.round((currentMonthResult - remainingCurrentMonth.total) * 100) / 100,
     },
     diagnostics: { skippedCommitments },
   };

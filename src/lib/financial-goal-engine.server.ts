@@ -1,3 +1,4 @@
+import { readAllById } from "./read-pages.server";
 import type { AuthedClient } from "@/lib/finance.server";
 
 export type FinancialGoal = {
@@ -16,7 +17,7 @@ export type GoalMetrics = {
 };
 
 export type GoalOperationResult =
-  | { status: "ok"; goal: FinancialGoal; metrics: GoalMetrics }
+  | { status: "ok"; goal: FinancialGoal; metrics: GoalMetrics; replayed?: boolean }
   | { status: "not_found" }
   | { status: "invalid"; reason: string }
   | { status: "insufficient"; savedAmount: number }
@@ -69,15 +70,26 @@ export async function listGoals(
   supabase: AuthedClient,
   userId: string,
 ): Promise<{ status: "ok"; goals: FinancialGoal[] } | { status: "error"; error: string }> {
-  const { data, error } = await supabase
-    .from("goals")
-    .select(GOAL_COLUMNS)
-    .eq("user_id", userId)
-    .order("completed", { ascending: true })
-    .order("created_at", { ascending: true })
-    .limit(100);
-  if (error) return { status: "error", error: error.message };
-  return { status: "ok", goals: (data ?? []).map((row) => toGoal(row as Record<string, unknown>)) };
+  try {
+    const rows = await readAllById((after) => {
+      const q = supabase
+        .from("goals")
+        .select(GOAL_COLUMNS, { count: "exact" })
+        .eq("user_id", userId)
+        .order("id")
+        .limit(1000);
+      return after ? q.gt("id", after) : q;
+    });
+    const goals = rows
+      .map(toGoal)
+      .sort(
+        (a, b) =>
+          Number(a.completed) - Number(b.completed) || a.created_at.localeCompare(b.created_at),
+      );
+    return { status: "ok", goals };
+  } catch (e) {
+    return { status: "error", error: e instanceof Error ? e.message : "Falha ao consultar metas." };
+  }
 }
 
 function normalizeReference(reference: string): string {
@@ -99,7 +111,10 @@ export async function findGoalCandidates(
   if (listed.status === "error") return listed;
   const term = normalizeReference(reference);
   if (!term) return { status: "not_found" };
-  const candidates = listed.goals.filter((goal) => normalizeReference(goal.title).includes(term));
+  const exact = listed.goals.filter((goal) => normalizeReference(goal.title) === term);
+  const candidates = exact.length
+    ? exact
+    : listed.goals.filter((goal) => normalizeReference(goal.title).includes(term));
   if (candidates.length === 0) return { status: "not_found" };
   if (candidates.length > 1) return { status: "ambiguous", goals: candidates.slice(0, 5) };
   return { status: "resolved", goal: candidates[0]! };
@@ -141,7 +156,7 @@ async function persistGoal(
   supabase: AuthedClient,
   userId: string,
   goalId: string,
-  patch: Partial<Pick<FinancialGoal, "title" | "target_amount" | "saved_amount" | "completed">>,
+  patch: Partial<Pick<FinancialGoal, "title" | "target_amount" | "completed">>,
 ): Promise<GoalOperationResult> {
   const { data, error } = await supabase
     .from("goals")
@@ -155,16 +170,51 @@ async function persistGoal(
   return { status: "ok", goal, metrics: calculateGoalMetrics(goal) };
 }
 
+export async function adjustGoalBalance(
+  supabase: AuthedClient,
+  userId: string,
+  goalId: string,
+  delta: number,
+  operationId: string,
+): Promise<GoalOperationResult> {
+  const { data, error } = await supabase.rpc("adjust_goal_balance", {
+    p_goal: goalId,
+    p_delta: delta,
+    p_operation: operationId,
+  });
+  if (error || !data || Array.isArray(data) || typeof data !== "object")
+    return { status: "error", error: error?.message ?? "Resposta inválida." };
+  if (data["status"] === "not_found") return { status: "not_found" };
+  if (data["status"] === "insufficient")
+    return { status: "insufficient", savedAmount: Number(data["savedAmount"]) };
+  const raw = data["goal"];
+  if (
+    data["status"] !== "ok" ||
+    !raw ||
+    typeof raw !== "object" ||
+    Array.isArray(raw) ||
+    raw["user_id"] !== userId ||
+    raw["id"] !== goalId
+  )
+    return { status: "error", error: "Meta inválida." };
+  const goal = toGoal(raw);
+  return {
+    status: "ok",
+    goal,
+    metrics: calculateGoalMetrics(goal),
+    replayed: data["replayed"] === true,
+  };
+}
+
 export async function contributeToGoal(
   supabase: AuthedClient,
   userId: string,
   goalId: string,
   amount: number,
+  operationId: string = crypto.randomUUID(),
 ): Promise<GoalOperationResult> {
   if (!validPositive(amount)) return { status: "invalid", reason: "contribution_must_be_positive" };
-  const goal = await getGoalById(supabase, userId, goalId);
-  if (!goal) return { status: "not_found" };
-  return persistGoal(supabase, userId, goal.id, { saved_amount: goal.saved_amount + amount });
+  return adjustGoalBalance(supabase, userId, goalId, amount, operationId);
 }
 
 export async function withdrawFromGoal(
@@ -172,12 +222,10 @@ export async function withdrawFromGoal(
   userId: string,
   goalId: string,
   amount: number,
+  operationId: string = crypto.randomUUID(),
 ): Promise<GoalOperationResult> {
   if (!validPositive(amount)) return { status: "invalid", reason: "withdraw_must_be_positive" };
-  const goal = await getGoalById(supabase, userId, goalId);
-  if (!goal) return { status: "not_found" };
-  if (amount > goal.saved_amount) return { status: "insufficient", savedAmount: goal.saved_amount };
-  return persistGoal(supabase, userId, goal.id, { saved_amount: goal.saved_amount - amount });
+  return adjustGoalBalance(supabase, userId, goalId, -amount, operationId);
 }
 
 export async function updateGoalTarget(

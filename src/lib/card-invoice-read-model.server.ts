@@ -1,3 +1,4 @@
+import { readOrderedPages } from "./read-pages.server";
 import { cardInvoiceRequestSchema, type CardInvoiceRequest } from "@/lib/card-invoice-schema";
 import type { AuthedClient } from "@/lib/finance.server";
 import { getOwnedCreditCard, type CreditCard } from "@/lib/credit-cards.server";
@@ -133,9 +134,10 @@ function mapSettlement(row: SettlementRow): CardInvoiceSettlement {
   };
 }
 
-function assertOneHistoricalClosingDate(charges: CardInvoiceCharge[]): string | null {
+function sharedClosingDate(charges: CardInvoiceCharge[]): string | null {
   const dates = [...new Set(charges.map((charge) => charge.billingClosingDate))];
-  if (dates.length > 1) throw new Error("Ciclo de fatura inconsistente.");
+  // Short months can push two distinct closings to the same due date.
+  if (dates.length > 1) return null;
   return dates[0] ?? null;
 }
 
@@ -154,36 +156,37 @@ export async function loadCardInvoice(
   });
 
   const [transactionsResult, settlementsResult] = await Promise.all([
-    supabase
-      .from("transactions")
-      .select(TRANSACTION_SELECT)
-      .eq("user_id", userId)
-      .eq("card_id", request.cardId)
-      .eq("billing_due_date", request.billingDueDate)
-      .eq("kind", "expense")
-      .eq("payment_method", "credit_card")
-      .order("occurred_at", { ascending: false })
-      .order("created_at", { ascending: false })
-      .order("id", { ascending: false }),
-    supabase
-      .from("card_settlements")
-      .select(SETTLEMENT_SELECT)
-      .eq("user_id", userId)
-      .eq("card_id", request.cardId)
-      .eq("billing_due_date", request.billingDueDate)
-      .order("paid_at", { ascending: false })
-      .order("id", { ascending: false }),
+    readOrderedPages((start, end) =>
+      supabase
+        .from("transactions")
+        .select(TRANSACTION_SELECT, { count: "exact" })
+        .eq("user_id", userId)
+        .eq("card_id", request.cardId)
+        .eq("billing_due_date", request.billingDueDate)
+        .eq("kind", "expense")
+        .eq("payment_method", "credit_card")
+        .order("occurred_at", { ascending: false })
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(start, end),
+    ),
+    readOrderedPages((start, end) =>
+      supabase
+        .from("card_settlements")
+        .select(SETTLEMENT_SELECT, { count: "exact" })
+        .eq("user_id", userId)
+        .eq("card_id", request.cardId)
+        .eq("billing_due_date", request.billingDueDate)
+        .order("paid_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(start, end),
+    ),
   ]);
-  if (transactionsResult.error) throw transactionsResult.error;
-  if (settlementsResult.error) throw settlementsResult.error;
-
-  const charges = ((transactionsResult.data ?? []) as unknown as TransactionRow[]).map(mapCharge);
-  const settlements = ((settlementsResult.data ?? []) as unknown as SettlementRow[]).map(
-    mapSettlement,
-  );
+  const charges = (transactionsResult as TransactionRow[]).map(mapCharge);
+  const settlements = settlementsResult.map(mapSettlement);
   const summary = deriveCardInvoicePaymentSummary(
-    charges.reduce((sum, charge) => sum + charge.amount, 0),
-    settlements.reduce((sum, settlement) => sum + settlement.amount, 0),
+    charges.reduce((sum, charge) => sum + Math.round(charge.amount * 100), 0) / 100,
+    settlements.reduce((sum, settlement) => sum + Math.round(settlement.amount * 100), 0) / 100,
   );
 
   return {
@@ -195,7 +198,7 @@ export async function loadCardInvoice(
       dueDay: card.dueDay,
     },
     cycle: {
-      billingClosingDate: assertOneHistoricalClosingDate(charges),
+      billingClosingDate: sharedClosingDate(charges),
       billingDueDate: request.billingDueDate,
     },
     summary: {

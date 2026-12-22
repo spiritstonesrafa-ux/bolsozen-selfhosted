@@ -118,13 +118,13 @@ function AgendaPage() {
     dia: number | null;
   } | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: queryKeys.agenda,
     queryFn: () => fetchAgenda(),
   });
 
   const payMutation = useMutation({
-    mutationFn: (id: string) => pay({ data: { id } }),
+    mutationFn: ({ id, date, period }: AgendaEvent) => pay({ data: { id, date, period } }),
     onSuccess: (result) => {
       if (result.concluido) toast.success("Parcelamento quitado! 🎉");
       else toast.success("Pagamento registrado ✓");
@@ -132,7 +132,10 @@ function AgendaPage() {
         queryClient.invalidateQueries({ queryKey: key });
       }
     },
-    onError: () => toast.error("Não consegui registrar esse pagamento agora."),
+    onError: () => {
+      void refetch();
+      toast.error("Não consegui confirmar o pagamento. Confira a Agenda atualizada.");
+    },
   });
 
   const deactivateMutation = useMutation({
@@ -157,7 +160,12 @@ function AgendaPage() {
 
   return (
     <AppShell title="Agenda Financeira" subtitle="Seus compromissos, por data" wide>
-      {isLoading ? (
+      {isError ? (
+        <div className="zen-card mt-4 p-5" role="alert">
+          Não foi possível carregar seus compromissos.{" "}
+          <Button onClick={() => void refetch()}>Tentar novamente</Button>
+        </div>
+      ) : isLoading ? (
         <div className="mt-4 space-y-3" aria-label="Carregando sua agenda">
           {[0, 1, 2].map((item) => (
             <div key={item} className="h-20 animate-pulse rounded-3xl bg-muted" />
@@ -184,7 +192,7 @@ function AgendaPage() {
                     event={event}
                     overdue
                     paying={payMutation.isPending}
-                    onPay={() => payMutation.mutate(event.id)}
+                    onPay={() => payMutation.mutate(event)}
                   />
                 ))}
               </ul>
@@ -203,7 +211,7 @@ function AgendaPage() {
                     key={`${event.id}-${event.date}`}
                     event={event}
                     paying={payMutation.isPending}
-                    onPay={() => payMutation.mutate(event.id)}
+                    onPay={() => payMutation.mutate(event)}
                   />
                 ))}
               </ul>

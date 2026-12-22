@@ -9,6 +9,7 @@ export type DashboardChangeViewModel = {
 };
 
 export type DashboardMonthlyViewModel = {
+  invoicePaymentsEnabled: boolean;
   periodLabel: string;
   isPartial: boolean;
   today: {
@@ -44,7 +45,7 @@ export type DashboardMonthlyViewModel = {
     count: number;
     monthlyEquivalent: number;
   };
-  projection: {
+  projection: null | {
     next7Days: { total: number; count: number };
     remainingCurrentMonth: { total: number; count: number };
     resultAfterKnownCommitments: number;
@@ -71,6 +72,7 @@ export type DashboardMonthlyViewModel = {
     cardId: string;
     cardName: string;
     cardActive: boolean;
+    overdue: boolean;
     billingDueDate: string;
     grossAmount: number;
     paidAmount: number;

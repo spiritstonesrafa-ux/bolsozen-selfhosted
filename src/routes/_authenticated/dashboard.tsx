@@ -201,7 +201,7 @@ function Dashboard() {
       ) : (
         <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(320px,2fr)] lg:items-start lg:gap-6">
           <div className="min-w-0 space-y-4">
-            <TodaySummary today={data.today} money={money} />
+            {data.isPartial && <TodaySummary today={data.today} money={money} />}
             <MonthlySummary summary={data.summary} isPartial={data.isPartial} money={money} />
             <ProjectionSummary projection={data.projection} money={money} />
             <MonthlyComparison comparison={data.comparison} isPartial={data.isPartial} />
@@ -286,7 +286,7 @@ function CashAndInvoices({
       void queryClient.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics });
       setPaymentError(message.includes("saldo restante") ? message : "");
       if (message.includes("PARTIAL_SETTLEMENT_SCHEMA_UNAVAILABLE"))
-        toast.message("O pagamento parcial estará disponível após a atualização da conta.");
+        toast.message("O registro de pagamentos de faturas está desativado.");
       else if (message.includes("saldo restante")) toast.error(message);
       else toast.error("Não consegui registrar o pagamento agora.");
     },
@@ -345,11 +345,17 @@ function CashAndInvoices({
             {money(data.payableInvoicesTotal)}
           </span>
         </div>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Saldo em aberto de todos os vencimentos
+        </p>
+        {!data.invoicePaymentsEnabled && data.payableInvoicesTotal > 0 && (
+          <p className="mt-2 text-sm text-muted-foreground">
+            O registro de pagamentos de faturas está desativado nesta instalação.
+          </p>
+        )}
         {data.invoices.length === 0 ? (
           <div>
-            <p className="mt-3 text-sm text-muted-foreground">
-              Nenhuma compra com fatura projetada no próximo vencimento.
-            </p>
+            <p className="mt-3 text-sm text-muted-foreground">Nenhuma fatura registrada.</p>
             <Button asChild variant="outline" size="sm" className="mt-3 rounded-xl">
               <Link to="/orcamentos" search={{ tab: "cards" }}>
                 Gerenciar cartões
@@ -375,18 +381,22 @@ function CashAndInvoices({
                     </p>
                   </div>
                   <span className="text-xs font-semibold">
-                    {invoice.status === "UNPAID"
-                      ? "A pagar"
-                      : invoice.status === "PARTIALLY_PAID"
-                        ? "Parcialmente paga"
-                        : invoice.status === "PAID"
-                          ? "Paga"
-                          : invoice.status === "ADJUSTMENT_REQUIRED"
-                            ? "Ajuste pendente"
-                            : ""}
+                    {invoice.overdue
+                      ? "Vencida"
+                      : invoice.status === "UNPAID"
+                        ? "A pagar"
+                        : invoice.status === "PARTIALLY_PAID"
+                          ? "Parcialmente paga"
+                          : invoice.status === "PAID"
+                            ? "Paga"
+                            : invoice.status === "ADJUSTMENT_REQUIRED"
+                              ? "Ajuste pendente"
+                              : ""}
                   </span>
                 </div>
-                {invoice.remainingAmount > 0 && invoice.status !== "ADJUSTMENT_REQUIRED" ? (
+                {data.invoicePaymentsEnabled &&
+                invoice.remainingAmount > 0 &&
+                invoice.status !== "ADJUSTMENT_REQUIRED" ? (
                   <Button
                     size="sm"
                     className="mt-3 rounded-xl"
@@ -574,6 +584,7 @@ function ProjectionSummary({
   projection: DashboardMonthlyViewModel["projection"];
   money: (value: number) => string;
 }) {
+  if (!projection) return null;
   const hasKnown = projection.remainingCurrentMonth.count > 0;
   return (
     <section className="zen-card p-5 lg:p-6" aria-label="Visão à frente">

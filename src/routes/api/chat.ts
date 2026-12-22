@@ -1,3 +1,5 @@
+import { readAllById } from "@/lib/read-pages.server";
+import { listGoals, adjustGoalBalance } from "@/lib/financial-goal-engine.server";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   convertToModelMessages,
@@ -27,8 +29,8 @@ import { findPendingExpenseClarification } from "@/lib/zen-expense-clarification
 import { findPendingDeleteClarification } from "@/lib/zen-delete-clarification";
 import { findPendingRecurringClarification } from "@/lib/zen-recurring-clarification";
 import { isFreshExplicitFinancialIntent } from "@/lib/zen-pending-priority";
-import { resolveBillingSnapshot } from "@/lib/billing-snapshot.server";
-import { assertPostCutoverCashMovement } from "@/lib/cash-balance.server";
+import { createTransaction } from "@/lib/transaction-create.server";
+
 import { chatRateLimiter, validateChatBody } from "@/lib/chat-hardening.server";
 import {
   applyTransactionPatch,
@@ -41,6 +43,7 @@ import {
 } from "@/lib/transaction-edit.server";
 import {
   chargeCommitment,
+  installmentAmountFor,
   commitmentInputSchema,
   commitmentPatchSchema,
   commitmentsSummary,
@@ -176,6 +179,9 @@ export const Route = createFileRoute("/api/chat")({
 
         const uiMessages = validation.messages as UIMessage[];
         const last = uiMessages[uiMessages.length - 1];
+        const operationId =
+          "chat:" +
+          ([...uiMessages].reverse().find((m) => m.role === "user")?.id ?? crypto.randomUUID());
         if (last?.role === "user") {
           await supabase
             .from("chat_messages")
@@ -264,6 +270,7 @@ export const Route = createFileRoute("/api/chat")({
                     : userText;
           const routed = await routeFinancialIntent({
             text: deterministicText,
+            operationId,
             supabase,
             userId: user.id,
             cards: activeCards,
@@ -343,7 +350,7 @@ export const Route = createFileRoute("/api/chat")({
           ? pendentes
               .map(
                 (row) =>
-                  `- ${row.description}, ${Number(row.amount).toFixed(2)}, vence ${row.next_charge_at}${
+                  `- ${row.description}, ${installmentAmountFor(row).toFixed(2)}, vence ${row.next_charge_at}${
                     row.commitment_type === "installment"
                       ? `, parcela ${row.installment_current ?? 1}/${row.installment_total ?? "?"}`
                       : ""
@@ -353,19 +360,26 @@ export const Route = createFileRoute("/api/chat")({
           : "nenhum vencimento pendente hoje";
 
         const range = monthRange();
-        const [{ data: monthRows }, { data: goals }, { data: profile }, recent] = await Promise.all(
-          [
-            supabase
+        const [monthRows, goalList, { data: profile }, recent] = await Promise.all([
+          readAllById((after) => {
+            const q = supabase
               .from("transactions")
-              .select("kind, amount, category")
+              .select("id, kind, amount, category", { count: "exact" })
               .gte("occurred_at", range.start)
-              .lte("occurred_at", range.end),
-            supabase.from("goals").select("id, title, target_amount, saved_amount, completed"),
-            supabase.from("profiles").select("display_name").eq("id", user.id).maybeSingle(),
-            listRecentTransactions(supabase, 15),
-          ],
-        );
-
+              .lte("occurred_at", range.end)
+              .order("id")
+              .limit(1000);
+            return after ? q.gt("id", after) : q;
+          }),
+          listGoals(supabase, user.id),
+          supabase.from("profiles").select("display_name").eq("id", user.id).maybeSingle(),
+          listRecentTransactions(supabase, 15),
+        ]);
+        if (goalList.status === "error") throw new Error("Metas indisponíveis.");
+        const goals = goalList.goals;
+        let purchaseIndex = 0;
+        let goalIndex = 0;
+        const purchaseKey = () => operationId + ":purchase:" + ++purchaseIndex;
         const income = (monthRows ?? [])
           .filter((r) => r.kind === "income")
           .reduce((s, r) => s + Number(r.amount), 0);
@@ -583,6 +597,7 @@ export const Route = createFileRoute("/api/chat")({
                     supabase,
                     user.id,
                     commitmentInput.data,
+                    { operationId: purchaseKey() },
                   );
                   if (!installmentResult.ok) {
                     return { ok: false, erro: installmentResult.erro };
@@ -591,6 +606,7 @@ export const Route = createFileRoute("/api/chat")({
                     ok: true,
                     id: installmentResult.transacao_id,
                     commitmentId: installmentResult.compromissoId,
+                    duplicate: installmentResult.duplicate,
                     registrado: input,
                     parcelado: true,
                     parcela_atual: installmentResult.parcela_atual,
@@ -600,44 +616,16 @@ export const Route = createFileRoute("/api/chat")({
                   };
                 }
 
-                let billing;
-                try {
-                  await assertPostCutoverCashMovement(supabase, user.id, {
-                    kind: input.kind,
-                    amount: input.amount,
-                    paymentMethod: payment.paymentMethod ?? null,
-                    occurredAt: input.occurred_at ?? getLocalDateString(),
-                  });
-                  billing = await resolveBillingSnapshot(supabase, user.id, {
-                    kind: input.kind,
-                    paymentMethod: payment.paymentMethod ?? null,
-                    cardId: payment.cardId ?? null,
-                    occurredAt: input.occurred_at ?? getLocalDateString(),
-                  });
-                } catch {
-                  return { ok: false, erro: "O ciclo do cartão não pôde ser validado." };
-                }
-
-                const { data: created, error } = await supabase
-                  .from("transactions")
-                  .insert({
-                    user_id: user.id,
-                    kind: input.kind,
-                    amount: input.amount,
-                    category: category.data,
-                    description: input.description,
-                    occurred_at: input.occurred_at ?? getLocalDateString(),
-                    parceled,
-                    installment_number: current,
-                    installment_total: total,
-                    installment_total_amount: totalAmount,
-                    payment_method: payment.paymentMethod,
-                    card_id: payment.cardId,
-                    ...billing,
-                  } as never)
-                  .select("id")
-                  .maybeSingle();
-                if (error) return { ok: false, erro: error.message };
+                const created = await createTransaction(supabase, user.id, {
+                  kind: input.kind,
+                  amount: input.amount,
+                  category: category.data,
+                  description: input.description,
+                  occurredAt: input.occurred_at ?? getLocalDateString(),
+                  paymentMethod: payment.paymentMethod ?? null,
+                  cardId: payment.cardId ?? null,
+                });
+                if (!created.ok) return { ok: false, erro: created.error };
                 const totals = await monthTotals(supabase);
                 return {
                   ok: true,
@@ -860,7 +848,9 @@ export const Route = createFileRoute("/api/chat")({
               inputSchema: commitmentInputSchema,
               execute: async (input) =>
                 input.tipo === "installment"
-                  ? createInstallmentPurchase(supabase, user.id, input)
+                  ? createInstallmentPurchase(supabase, user.id, input, {
+                      operationId: purchaseKey(),
+                    })
                   : createCommitment(supabase, user.id, input),
             }),
             consultar_compromissos: tool({
@@ -890,12 +880,23 @@ export const Route = createFileRoute("/api/chat")({
                 "Registra o pagamento de um compromisso que venceu, criando o lançamento e avançando a próxima cobrança. Nunca duplica o mesmo período.",
               inputSchema: z.object({
                 id: z.string().describe("Id do compromisso"),
-                data: z.string().optional().describe("Data do pagamento, padrão a data prevista"),
+                data: z.string().date().describe("Data prevista da ocorrência a pagar"),
+                parcela: z.number().int().positive().optional(),
               }),
               execute: async (input) => {
                 const rows = await listCommitments(supabase, { onlyActive: false });
                 const row = rows.find((r) => r.id === input.id);
                 if (!row) return { ok: false, erro: "Compromisso não encontrado" };
+                if (
+                  row.next_charge_at !== input.data ||
+                  input.data > getLocalDateString() ||
+                  (row.commitment_type === "installment" &&
+                    row.installment_current !== input.parcela)
+                )
+                  return {
+                    ok: false,
+                    erro: "Confirme o vencimento e a parcela pendente na Agenda.",
+                  };
                 return chargeCommitment(supabase, user.id, row, input.data);
               },
             }),
@@ -919,22 +920,27 @@ export const Route = createFileRoute("/api/chat")({
               description: "Adiciona um valor guardado em uma meta existente, usando o id da meta.",
               inputSchema: z.object({ goal_id: z.string(), amount: z.number() }),
               execute: async (input) => {
-                const { data: goal, error: readError } = await supabase
-                  .from("goals")
-                  .select("id, target_amount, saved_amount")
-                  .eq("id", input.goal_id)
-                  .eq("user_id", user.id)
-                  .maybeSingle();
-                if (readError) return { ok: false, erro: readError.message };
-                if (!goal) return { ok: false, erro: "Meta não encontrada" };
-                const saved = Math.max(0, Number(goal.saved_amount) + input.amount);
-                const { error } = await supabase
-                  .from("goals")
-                  .update({ saved_amount: saved, completed: saved >= Number(goal.target_amount) })
-                  .eq("id", goal.id)
-                  .eq("user_id", user.id);
-                if (error) return { ok: false, erro: error.message };
-                return { ok: true, guardado: saved, alvo: Number(goal.target_amount) };
+                const result = await adjustGoalBalance(
+                  supabase,
+                  user.id,
+                  input.goal_id,
+                  input.amount,
+                  operationId + ":goal:" + ++goalIndex,
+                );
+                if (result.status !== "ok")
+                  return {
+                    ok: false,
+                    erro:
+                      result.status === "insufficient"
+                        ? "Saldo insuficiente."
+                        : "Não foi possível atualizar a meta.",
+                  };
+                return {
+                  ok: true,
+                  guardado: result.goal.saved_amount,
+                  alvo: result.goal.target_amount,
+                  repetido: result.replayed,
+                };
               },
             }),
           },

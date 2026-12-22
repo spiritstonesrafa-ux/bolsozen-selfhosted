@@ -45,6 +45,7 @@ export type Database = {
           first_charge_at: string | null;
           frequency: string | null;
           id: string;
+          operation_id: string | null;
           installment_current: number | null;
           installment_total: number | null;
           installment_total_amount: number | null;
@@ -69,6 +70,7 @@ export type Database = {
           first_charge_at?: string | null;
           frequency?: string | null;
           id?: string;
+          operation_id?: string | null;
           installment_current?: number | null;
           installment_total?: number | null;
           installment_total_amount?: number | null;
@@ -93,6 +95,7 @@ export type Database = {
           first_charge_at?: string | null;
           frequency?: string | null;
           id?: string;
+          operation_id?: string | null;
           installment_current?: number | null;
           installment_total?: number | null;
           installment_total_amount?: number | null;
@@ -503,6 +506,24 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
+      finance_revision: { Args: Record<never, never>; Returns: string };
+      apply_commitment_event: { Args: { p_request: Json }; Returns: Json };
+      financial_history_page: {
+        Args: {
+          p_start: string;
+          p_end: string;
+          p_kind: string;
+          p_category: string;
+          p_search: string;
+          p_offset: number;
+        };
+        Returns: Json;
+      };
+      invoice_balances: { Args: Record<never, never>; Returns: Json };
+      adjust_goal_balance: {
+        Args: { p_goal: string; p_delta: number; p_operation: string };
+        Returns: Json;
+      };
       claim_daily_reminder_delivery: {
         Args: {
           p_local_date: string;

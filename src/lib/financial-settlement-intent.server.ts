@@ -1,5 +1,7 @@
+import { getPayableInvoices, payableInvoiceSummary } from "./invoice-read-model.server";
+import { readOrderedPages } from "./read-pages.server";
 import type { AuthedClient } from "@/lib/finance.server";
-import { getCashBalanceSettings } from "@/lib/cash-balance.server";
+
 import { listCreditCards, type CreditCard } from "@/lib/credit-cards.server";
 import {
   deriveCardInvoicePaymentSummary,
@@ -8,7 +10,7 @@ import {
 } from "@/lib/card-invoice-payment.server";
 import { findCardsByReference, projectedInvoiceForDueDate } from "@/lib/projected-invoice.server";
 import { extractFinancialAmount } from "@/lib/financial-value-parser.server";
-import { getLocalDateString } from "@/lib/local-date";
+
 import { isPendingCancellation, wasPendingActionSuperseded } from "@/lib/pending-action-safety";
 import { isAggregateCardPayableQuery } from "@/lib/financial-invoice-intent.server";
 
@@ -45,7 +47,6 @@ type Candidate = {
   dueDate: string;
   summary: ReturnType<typeof deriveCardInvoicePaymentSummary>;
   transactionCount: number;
-  legacy: boolean;
 };
 
 type PendingSettlement = {
@@ -235,50 +236,46 @@ async function invoiceCandidates(
   text: string,
 ): Promise<Candidate[]> {
   const folded = fold(text);
-  const { data, error } = await supabase
-    .from("transactions")
-    .select("billing_due_date")
-    .eq("user_id", userId)
-    .eq("card_id", card.id)
-    .eq("kind", "expense")
-    .eq("payment_method", "credit_card")
-    .not("billing_due_date", "is", null);
-  if (error) throw error;
+  const data = await readOrderedPages((start, end) =>
+    supabase
+      .from("transactions")
+      .select("billing_due_date", { count: "exact" })
+      .eq("user_id", userId)
+      .eq("card_id", card.id)
+      .eq("kind", "expense")
+      .eq("payment_method", "credit_card")
+      .not("billing_due_date", "is", null)
+      .order("id")
+      .range(start, end),
+  );
   const dates = [
     ...new Set((data ?? []).map((row) => row.billing_due_date).filter(Boolean)),
   ] as string[];
   const month = requestedMonth(folded);
   const day = requestedDay(folded);
-  const settings = await getCashBalanceSettings(supabase, userId);
-  const activationDate = settings
-    ? new Intl.DateTimeFormat("en-CA", {
-        timeZone: "America/Sao_Paulo",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }).format(new Date(settings.activated_at))
-    : null;
-  const trackingDate = activationDate ?? getLocalDateString();
   const candidates = await Promise.all(
     dates.map(async (dueDate) => {
       if (month && Number(dueDate.slice(5, 7)) !== month) return null;
       if (day && Number(dueDate.slice(8, 10)) !== day) return null;
       const projected = await projectedInvoiceForDueDate(supabase, userId, card, dueDate);
       if (projected.amount <= 0) return null;
-      const settlementResult = await supabase
-        .from("card_settlements")
-        .select("amount")
-        .eq("user_id", userId)
-        .eq("card_id", card.id)
-        .eq("billing_due_date", dueDate);
-      if (settlementResult.error) throw settlementResult.error;
-      const paid = (settlementResult.data ?? []).reduce((sum, row) => sum + Number(row.amount), 0);
+      const settlements = await readOrderedPages((start, end) =>
+        supabase
+          .from("card_settlements")
+          .select("amount", { count: "exact" })
+          .eq("user_id", userId)
+          .eq("card_id", card.id)
+          .eq("billing_due_date", dueDate)
+          .order("id")
+          .range(start, end),
+      );
+      const paid =
+        settlements.reduce((sum, row) => sum + Math.round(Number(row.amount) * 100), 0) / 100;
       return {
         card,
         dueDate,
         summary: deriveCardInvoicePaymentSummary(projected.amount, paid),
         transactionCount: projected.transactionCount,
-        legacy: paid === 0 && dueDate < trackingDate,
       } satisfies Candidate;
     }),
   );
@@ -309,7 +306,7 @@ async function resolveCandidates(
   const candidates = (
     await Promise.all(selected.map((card) => invoiceCandidates(supabase, userId, card, text)))
   ).flat();
-  return { cards: selected, candidates: candidates.filter((candidate) => !candidate.legacy) };
+  return { cards: selected, candidates };
 }
 
 function statusCopy(summary: Candidate["summary"]): string {
@@ -378,6 +375,28 @@ export async function routeSettlementIntent({
     return result("settle_card_invoice", "cancelled", "Tudo bem, não registrei o pagamento.");
   }
 
+  if (
+    isAggregateCardPayableQuery(source) &&
+    !requestedMonth(sourceFolded) &&
+    !requestedDay(sourceFolded)
+  ) {
+    const invoices = await getPayableInvoices(supabase, userId);
+    const referenced = findCardsByReference(
+      source,
+      await listCreditCards(supabase, { includeInactive: true }),
+    );
+    const selected = referenced.length
+      ? invoices.filter((i) => referenced.some((c) => c.id === i.cardId))
+      : invoices;
+    const total = payableInvoiceSummary(selected).payableTotal;
+    return result(
+      "query_card_invoice_payment",
+      "query",
+      total > 0
+        ? `Você tem ${money(total)} de saldo restante para pagar no cartão.`
+        : "Você não tem saldo de faturas para pagar nos cartões.",
+    );
+  }
   const resolved = await resolveCandidates(
     supabase,
     userId,
@@ -412,7 +431,7 @@ export async function routeSettlementIntent({
     return result(
       query ? queryIntent(sourceFolded) : "settle_card_invoice",
       "query",
-      "Não encontrei uma fatura projetada rastreada para esse cartão e período. Faturas anteriores ao acompanhamento podem ter status histórico desconhecido.",
+      "Não encontrei fatura para esse cartão e período.",
     );
   }
   if (resolved.candidates.length > 1) {
@@ -462,6 +481,15 @@ export async function routeSettlementIntent({
       `O saldo restante dessa fatura é ${money(candidate.summary.remaining)}. Não registrei nenhum pagamento.`,
     );
   }
+  const featureEnabled = process.env["PARTIAL_SETTLEMENT_SCHEMA_ENABLED"] === "true";
+  if (!featureEnabled) {
+    return result(
+      "settle_card_invoice",
+      "query",
+      "O pagamento de fatura ainda não está disponível nesta conta. Não registrei nenhum pagamento.",
+    );
+  }
+
   const key = pending?.idempotencyKey ?? crypto.randomUUID();
   const confirmation =
     mode === "REMAINING"
@@ -475,15 +503,6 @@ export async function routeSettlementIntent({
       billingDueDate: candidate.dueDate,
       idempotencyKey: key,
     });
-  }
-
-  const featureEnabled = process.env["PARTIAL_SETTLEMENT_SCHEMA_ENABLED"] === "true";
-  if (!featureEnabled) {
-    return result(
-      "settle_card_invoice",
-      "query",
-      "O pagamento de fatura ainda não está disponível nesta conta. Não registrei nenhum pagamento.",
-    );
   }
 
   let payment: Awaited<ReturnType<typeof recordCardInvoicePayment>>;

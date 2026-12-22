@@ -5,6 +5,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { getLocalDateString, shiftCivilDate } from "@/lib/local-date";
 import {
   advanceDate,
+  installmentAmountFor,
   chargeCommitment,
   frequencyLabel,
   listCommitments,
@@ -17,6 +18,7 @@ import {
 } from "@/lib/commitments.server";
 
 export type AgendaEvent = {
+  period: string;
   id: string;
   date: string;
   description: string;
@@ -32,10 +34,11 @@ function toEvent(row: CommitmentRow, date: string): AgendaEvent {
   const isInstallment = row.commitment_type === "installment";
   return {
     id: row.id,
+    period: periodKeyFor(row, date),
     date,
     description: row.description,
     category: row.category,
-    amount: Number(row.amount),
+    amount: installmentAmountFor(row),
     kind: row.transaction_kind,
     tipo: isInstallment ? "installment" : "recurring",
     label: frequencyLabel(row),
@@ -67,8 +70,7 @@ function projectOccurrences(row: CommitmentRow, from: string, until: string): Ag
     guard += 1;
     if (isInstallment && row.installment_total && current > row.installment_total) break;
     if (cursor >= from) {
-      const event = toEvent(row, cursor);
-      if (event.installment) event.installment.current = current;
+      const event = toEvent(isInstallment ? { ...row, installment_current: current } : row, cursor);
       events.push(event);
     }
     cursor = advanceDate(cursor, frequency, row.due_day);
@@ -100,12 +102,13 @@ export const getAgenda = createServerFn({ method: "GET" })
 
       if (row.next_charge_at <= today) {
         const periodKey = periodKeyFor(row, row.next_charge_at);
-        const { data: already } = await supabase
+        const { data: already, error } = await supabase
           .from("transactions")
           .select("id")
           .eq("commitment_id", row.id)
           .eq("period_key", periodKey)
           .maybeSingle();
+        if (error) throw new Error(error.message);
         if (!already) {
           const event = toEvent(row, row.next_charge_at);
           if (row.next_charge_at === today) hoje.push(event);
@@ -154,12 +157,25 @@ export const getAgenda = createServerFn({ method: "GET" })
 export const payCommitment = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input: unknown) =>
-    z.object({ id: z.string().uuid(), date: z.string().optional() }).parse(input),
+    z
+      .object({ id: z.string().uuid(), date: z.string().date(), period: z.string().min(1).max(24) })
+      .parse(input),
   )
   .handler(async ({ data, context }) => {
     const rows = await listCommitments(context.supabase, { onlyActive: false });
     const row = rows.find((r) => r.id === data.id);
     if (!row) throw new Error("Compromisso não encontrado");
+    if (
+      !data.date ||
+      !data.period ||
+      row.next_charge_at !== data.date ||
+      periodKeyFor(row, data.date) !== data.period ||
+      data.date > getLocalDateString() ||
+      !row.active ||
+      (row.commitment_type === "recurring" && !row.auto_generate)
+    ) {
+      throw new Error("Essa ocorrência já foi processada ou mudou. Atualize a Agenda.");
+    }
     const result = await chargeCommitment(context.supabase, context.userId, row, data.date);
     if (!result.ok) throw new Error(result.erro);
     return result;

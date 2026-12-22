@@ -32,6 +32,8 @@ export const Route = createFileRoute("/auth")({
 function AuthPage() {
   const navigate = useNavigate();
   const search = Route.useSearch();
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
   const [mode, setMode] = useState<"signin" | "signup" | "forgot">(search.mode ?? "signup");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -218,7 +220,7 @@ function AuthPage() {
             ) : null}
             <Button
               type="submit"
-              disabled={loading || googleLoading}
+              disabled={!ready || loading || googleLoading}
               className="h-13 w-full rounded-full surface-calm py-4 text-base font-bold text-primary-foreground shadow-zen transition-transform active:scale-[0.99] motion-reduce:transform-none"
             >
               {loading
@@ -233,6 +235,7 @@ function AuthPage() {
               <Button
                 type="button"
                 variant="link"
+                disabled={!ready}
                 onClick={() => changeMode("forgot")}
                 className="h-auto w-full p-0 text-sm font-semibold"
               >
@@ -251,7 +254,7 @@ function AuthPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={loading || googleLoading}
+                  disabled={!ready || loading || googleLoading}
                   onClick={handleGoogleSignIn}
                   className="h-12 w-full gap-2.5 rounded-full border-border bg-background/80 text-sm font-semibold shadow-none hover:bg-accent"
                 >
@@ -265,6 +268,7 @@ function AuthPage() {
 
         <Button
           type="button"
+          disabled={!ready}
           onClick={() => changeMode(mode === "signin" ? "signup" : "signin")}
           variant="ghost"
           className="mt-6 h-11 w-full text-center text-sm font-semibold text-primary"

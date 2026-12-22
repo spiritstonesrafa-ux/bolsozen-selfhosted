@@ -6,6 +6,7 @@ const invoice = (overrides: Partial<PayableInvoice> = {}): PayableInvoice => ({
   cardId: "card-1",
   cardName: "Nubank",
   cardActive: true,
+  overdue: false,
   billingDueDate: "2026-09-25",
   grossAmount: 1000,
   paidAmount: 0,

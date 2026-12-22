@@ -43,6 +43,7 @@ function mockSupabase() {
         },
         not: () => chain,
         order: () => chain,
+        range: () => chain,
         maybeSingle: () => {
           if (table === "credit_cards") return Promise.resolve({ data: rowForCard, error: null });
           if (table === "cash_balance_settings")
@@ -108,6 +109,19 @@ function mockSupabase() {
       return chain;
     },
     rpc: async (_name: string, args: Record<string, unknown>) => {
+      if (_name === "invoice_balances")
+        return {
+          data: transactions.map((t) => ({
+            card_id: t.card_id,
+            name: card.name,
+            active: true,
+            due: t.billing_due_date,
+            gross: t.amount,
+            paid: 0,
+            quantity: 1,
+          })),
+          error: null,
+        };
       inserts.push("rpc");
       const amount = args["p_mode"] === "REMAINING" ? 166.67 : Number(args["p_requested_amount"]);
       settlements.push({
@@ -137,11 +151,24 @@ function mockSupabase() {
 
 describe("Zen invoice settlement intent", () => {
   beforeEach(() => {
+    vi.stubEnv("PARTIAL_SETTLEMENT_SCHEMA_ENABLED", "true");
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-17T12:00:00.000Z"));
   });
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.useRealTimers();
+  });
+  it("includes outstanding invoices from before tracking", async () => {
+    vi.setSystemTime(new Date("2026-12-22T12:00:00Z"));
+    const mock = mockSupabase();
+    const result = await routeSettlementIntent({
+      text: "Quanto tenho de cartão para pagar?",
+      supabase: mock.supabase,
+      userId: "user-1",
+    });
+    expect(result?.response).toMatch(/211,67/);
+    expect(mock.inserts).toEqual([]);
   });
   it("asks for confirmation without writing", async () => {
     const mock = mockSupabase();
@@ -155,6 +182,7 @@ describe("Zen invoice settlement intent", () => {
   });
 
   it("blocks the confirmed write while the remote settlement schema is unavailable", async () => {
+    vi.stubEnv("PARTIAL_SETTLEMENT_SCHEMA_ENABLED", "false");
     const mock = mockSupabase();
     const conversation: ConversationMessage[] = [
       { role: "user", text: "Paguei a fatura do XP de agosto" },
@@ -282,26 +310,15 @@ describe("Zen invoice settlement intent", () => {
   });
 
   it("blocks partial confirmation writes while the schema flag is off", async () => {
+    vi.stubEnv("PARTIAL_SETTLEMENT_SCHEMA_ENABLED", "false");
     const mock = mockSupabase();
     const first = await routeSettlementIntent({
       text: "Paguei 100 da fatura do XP de agosto",
       supabase: mock.supabase,
       userId: "user-1",
     });
-    const result = await routeSettlementIntent({
-      text: "sim",
-      conversation: [
-        { role: "user", text: "Paguei 100 da fatura do XP de agosto" },
-        {
-          role: "assistant",
-          text: first!.response,
-          metadata: { settlementIdempotencyKey: first!.data.idempotencyKey },
-        },
-      ],
-      supabase: mock.supabase,
-      userId: "user-1",
-    });
-    expect(result?.response).toMatch(/não está disponível/i);
+    expect(first?.response).toMatch(/não está disponível/i);
+    expect(first?.action).toBe("query");
     expect(mock.inserts).toEqual([]);
   });
 

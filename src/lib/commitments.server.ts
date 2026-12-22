@@ -1,3 +1,5 @@
+import type { Json } from "@/integrations/supabase/types";
+import { readAllById } from "./read-pages.server";
 import { z } from "zod";
 import type { AuthedClient } from "@/lib/finance.server";
 
@@ -21,7 +23,11 @@ import {
 } from "@/lib/payment-methods";
 import { assertActiveOwnedCreditCard } from "@/lib/credit-cards.server";
 import { resolveBillingSnapshot } from "@/lib/billing-snapshot.server";
-import { assertPostCutoverCashMovement } from "@/lib/cash-balance.server";
+import {
+  assertPostCutoverCashMovement,
+  getCashBalanceSettings,
+  localDateAtActivation,
+} from "@/lib/cash-balance.server";
 import { sanitizePostgrestSearchTerm } from "@/lib/postgrest-search.server";
 
 /**
@@ -71,6 +77,17 @@ export const commitmentInputSchema = z
       });
     }
     if (input.tipo !== "installment") return;
+    if (
+      input.total_parcelas &&
+      Math.round(100 * (input.valor_total ?? input.valor * input.total_parcelas)) <
+        input.total_parcelas
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["valor_total"],
+        message: "Cada parcela deve ter ao menos um centavo.",
+      });
+    }
     if (input.total_parcelas === undefined) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -100,6 +117,7 @@ export function validateCommitmentPayment(input: PaymentSelection): PaymentSelec
 
 export type CommitmentRow = {
   id: string;
+  operation_id?: string | null;
   commitment_type: string;
   transaction_kind: string;
   description: string;
@@ -120,7 +138,7 @@ export type CommitmentRow = {
 };
 
 const SELECT =
-  "id, commitment_type, transaction_kind, description, category, amount, frequency, due_day, installment_total, installment_current, installment_total_amount, first_charge_at, next_charge_at, last_charge_at, active, auto_generate, payment_method, card_id";
+  "id, operation_id, commitment_type, transaction_kind, description, category, amount, frequency, due_day, installment_total, installment_current, installment_total_amount, first_charge_at, next_charge_at, last_charge_at, active, auto_generate, payment_method, card_id";
 
 /* ------------------------------------------------------------------ datas */
 
@@ -170,7 +188,7 @@ export function frequencyLabel(row: CommitmentRow): string {
 }
 
 export function monthlyEquivalent(row: CommitmentRow): number {
-  const amount = Number(row.amount);
+  const amount = installmentAmountFor(row);
   switch (row.commitment_type === "installment" ? "monthly" : (row.frequency ?? "monthly")) {
     case "weekly":
       return amount * 4.33;
@@ -193,26 +211,27 @@ export async function listCommitments(
   supabase: AuthedClient,
   options: { term?: string | undefined; onlyActive?: boolean } = {},
 ): Promise<CommitmentRow[]> {
-  let query = supabase
-    .from("commitments")
-    .select(SELECT)
-    .order("next_charge_at", { ascending: true })
-    .limit(200);
-
-  if (options.onlyActive !== false) query = query.eq("active", true);
-
   const term = sanitizePostgrestSearchTerm(options.term ?? "");
-  if (term) {
-    const like = `%${term}%`;
-    query = query.or(`description.ilike.${like},category.ilike.${like}`);
-  }
-
-  const { data } = await query;
-  return (data ?? []) as unknown as CommitmentRow[];
+  const rows = await readAllById((after) => {
+    let query = supabase
+      .from("commitments")
+      .select(SELECT, { count: "exact" })
+      .order("id")
+      .limit(1000);
+    if (options.onlyActive !== false) query = query.eq("active", true);
+    if (term) {
+      const like = "%" + term + "%";
+      query = query.or("description.ilike." + like + ",category.ilike." + like);
+    }
+    return after ? query.gt("id", after) : query;
+  });
+  return rows.sort((a, b) =>
+    (a.next_charge_at ?? "9999").localeCompare(b.next_charge_at ?? "9999"),
+  ) as CommitmentRow[];
 }
 
 export function describeCommitment(row: CommitmentRow): string {
-  const base = `${row.description} — ${Number(row.amount).toFixed(2)} (${row.category}, ${frequencyLabel(row)})`;
+  const base = `${row.description} — ${installmentAmountFor(row).toFixed(2)} (${row.category}, ${frequencyLabel(row)})`;
   const next = row.next_charge_at ? `, próxima ${row.next_charge_at}` : "";
   const remaining =
     row.commitment_type === "installment" && row.installment_total
@@ -230,7 +249,7 @@ export function serializeCommitment(row: CommitmentRow) {
     tipo: row.commitment_type === "installment" ? "parcelamento" : "recorrencia",
     descricao: row.description,
     categoria: row.category,
-    valor: Number(row.amount),
+    valor: installmentAmountFor(row),
     natureza: row.transaction_kind,
     frequencia: row.frequency,
     rotulo: frequencyLabel(row),
@@ -243,7 +262,7 @@ export function serializeCommitment(row: CommitmentRow) {
     parcela_atual: row.commitment_type === "installment" ? current : null,
     total_parcelas: row.commitment_type === "installment" ? total : null,
     parcelas_restantes: restantes,
-    valor_restante: restantes !== null ? restantes * Number(row.amount) : null,
+    valor_restante: restantes === null ? null : outstandingCents(row, current) / 100,
     valor_total: row.installment_total_amount ? Number(row.installment_total_amount) : null,
     termino_previsto:
       row.commitment_type === "installment" && restantes && row.next_charge_at
@@ -265,11 +284,7 @@ function projectEnd(row: CommitmentRow, remaining: number): string | null {
 
 /* ----------------------------------------------------------------- escrita */
 
-export async function createCommitment(
-  supabase: AuthedClient,
-  userId: string,
-  input: CommitmentInput,
-) {
+function commitmentFields(userId: string, input: CommitmentInput, operationId?: string) {
   const isInstallment = input.tipo === "installment";
   const frequency: Frequency = isInstallment ? "monthly" : (input.frequencia ?? "monthly");
   const dueDay =
@@ -281,55 +296,70 @@ export async function createCommitment(
     input.primeira_cobranca ??
     (dueDay ? nextDueFromDay(dueDay, frequency) : getLocalDateString());
 
+  return {
+    user_id: userId,
+    operation_id: operationId ?? null,
+    commitment_type: input.tipo,
+    transaction_kind: input.natureza,
+    description: input.descricao,
+    category: input.categoria,
+    amount: input.valor,
+    frequency,
+    due_day: dueDay,
+    installment_total: isInstallment ? (input.total_parcelas ?? null) : null,
+    installment_current: isInstallment ? (input.parcela_atual ?? 1) : null,
+    installment_total_amount: input.valor_total ?? null,
+    first_charge_at: input.primeira_cobranca ?? next,
+    next_charge_at: next,
+    auto_generate: input.gerar_automaticamente ?? true,
+    payment_method: input.payment_method ?? null,
+    card_id: input.card_id ?? null,
+  };
+}
+
+export async function createCommitment(
+  supabase: AuthedClient,
+  userId: string,
+  input: CommitmentInput,
+  operationId?: string,
+) {
   if (input.payment_method === "credit_card" && input.card_id) {
     await assertActiveOwnedCreditCard(supabase, userId, input.card_id);
   }
 
   const { data, error } = await supabase
     .from("commitments")
-    .insert({
-      user_id: userId,
-      commitment_type: input.tipo,
-      transaction_kind: input.natureza,
-      description: input.descricao,
-      category: input.categoria,
-      amount: input.valor,
-      frequency,
-      due_day: dueDay,
-      installment_total: isInstallment ? (input.total_parcelas ?? null) : null,
-      installment_current: isInstallment ? (input.parcela_atual ?? 1) : null,
-      installment_total_amount: input.valor_total ?? null,
-      first_charge_at: input.primeira_cobranca ?? next,
-      next_charge_at: next,
-      auto_generate: input.gerar_automaticamente ?? true,
-      payment_method: input.payment_method ?? null,
-      card_id: input.card_id ?? null,
-    } as never)
+    .insert(commitmentFields(userId, input, operationId) as never)
     .select(SELECT)
     .maybeSingle();
 
-  if (error) return { ok: false as const, erro: error.message };
+  if (error || !data)
+    return {
+      ok: false as const,
+      code: error?.code,
+      erro: error?.message ?? "Falha ao criar compromisso.",
+    };
   return { ok: true as const, compromisso: serializeCommitment(data as unknown as CommitmentRow) };
 }
 
-/**
- * Splits an installment purchase in cents. Intermediate installments use the
- * normal rounded amount; the final installment absorbs the remainder so the
- * materialized installments always add up to the original purchase total.
- */
+// Preserve existing valid splits. If the rounded regular installment would
+// exhaust the total, distribute the remainder across the first installments.
+function outstandingCents(row: CommitmentRow, first: number) {
+  const count = row.installment_total!;
+  const total = Math.round(
+    Number(row.installment_total_amount ?? Number(row.amount) * count) * 100,
+  );
+  if (first > count) return 0;
+  if (total < count) throw new Error("O valor total não cobre um centavo por parcela.");
+  const regular = Math.round(total / count);
+  const paid = first - 1;
+  if (regular * (count - 1) < total) return total - paid * regular;
+  return total - paid * Math.floor(total / count) - Math.min(paid, total % count);
+}
 export function installmentAmountFor(row: CommitmentRow, installmentNumber?: number): number {
   if (row.commitment_type !== "installment" || !row.installment_total) return Number(row.amount);
-
   const current = installmentNumber ?? row.installment_current ?? 1;
-  const totalCents = Math.round(
-    Number(row.installment_total_amount ?? Number(row.amount) * row.installment_total) * 100,
-  );
-  const regularCents = Math.round(totalCents / row.installment_total);
-  const cents =
-    current >= row.installment_total
-      ? totalCents - regularCents * (row.installment_total - 1)
-      : regularCents;
-  return cents / 100;
+  return (outstandingCents(row, current) - outstandingCents(row, current + 1)) / 100;
 }
 
 export type InstallmentPurchaseResult =
@@ -344,94 +374,67 @@ export type InstallmentPurchaseResult =
     }
   | { ok: false; erro: string };
 
-/**
- * Creates an installment commitment and, for purchases already due, charges
- * the first period through the same idempotent write primitive used by Agenda.
- * Only a commitment created by this invocation is compensated on failure.
- */
+type Purchase = ReturnType<typeof commitmentFields>;
+type Command = {
+  purchase?: Purchase;
+  confirmed?: boolean;
+  expected?: CommitmentRow;
+  transaction?: Record<string, unknown>;
+  advance?: Record<string, unknown>;
+  skipOld?: boolean;
+};
+async function applyEvent(supabase: AuthedClient, command: Command) {
+  const { data, error } = await supabase.rpc("apply_commitment_event", {
+    p_request: command as unknown as Json,
+  });
+  if (error) return { ok: false as const, erro: error.message };
+  const receipt = z
+    .object({
+      id: z.string(),
+      tx: z.string().nullish(),
+      current: z.number().nullish(),
+      replayed: z.boolean(),
+    })
+    .safeParse(data);
+  if (!receipt.success) throw new Error("Recibo inválido. Confira a Agenda.");
+  return { ok: true as const, ...receipt.data };
+}
+
+// The database checks for similar purchases under a per-user lock and commits
+// the purchase, any first charge and the receipt as a single transaction.
 export async function createInstallmentPurchase(
   supabase: AuthedClient,
   userId: string,
   input: CommitmentInput,
+  options: { operationId?: string; confirmed?: boolean } = {},
 ): Promise<InstallmentPurchaseResult> {
-  if (input.tipo !== "installment" || !input.total_parcelas) {
-    return { ok: false, erro: "Compra parcelada inválida." };
-  }
-
-  const existing = await listCommitments(supabase, { term: input.descricao });
-  const duplicate = existing.find(
-    (row) =>
-      row.commitment_type === "installment" &&
-      row.description.trim().toLowerCase() === input.descricao.trim().toLowerCase() &&
-      row.installment_total === input.total_parcelas &&
-      Number(row.installment_total_amount ?? 0) === Number(input.valor_total ?? 0),
+  const checked = commitmentInputSchema.safeParse(input);
+  if (!checked.success || input.tipo !== "installment" || !input.total_parcelas)
+    return { ok: false, erro: "Confira as parcelas e o valor total da compra." };
+  const purchase = commitmentFields(
+    userId,
+    checked.data,
+    options.operationId ?? crypto.randomUUID(),
   );
-  if (duplicate) {
-    return {
-      ok: true,
-      duplicate: true,
-      compromissoId: duplicate.id,
-      parcela_materializada: false,
-      parcela_atual: duplicate.installment_current ?? 1,
-      total_parcelas: duplicate.installment_total ?? input.total_parcelas,
-    };
-  }
-
-  const created = await createCommitment(supabase, userId, input);
-  if (!created.ok) return created;
-
-  const commitmentId = created.compromisso.id;
-  const { data: row, error: loadError } = await supabase
-    .from("commitments")
-    .select(SELECT)
-    .eq("id", commitmentId)
-    .maybeSingle();
-  if (loadError || !row) {
-    await supabase.from("commitments").delete().eq("id", commitmentId).eq("user_id", userId);
-    return {
-      ok: false,
-      erro: loadError?.message ?? "Não consegui carregar o parcelamento criado.",
-    };
-  }
-
-  const commitment = row as unknown as CommitmentRow;
-  const chargeDate = commitment.next_charge_at ?? getLocalDateString();
-  const shouldMaterialize = chargeDate <= getLocalDateString();
-  if (!shouldMaterialize) {
-    return {
-      ok: true,
-      duplicate: false,
-      compromissoId: commitmentId,
-      parcela_materializada: false,
-      parcela_atual: commitment.installment_current ?? 1,
-      total_parcelas: commitment.installment_total ?? input.total_parcelas,
-    };
-  }
-
-  const charged = await chargeCommitment(supabase, userId, commitment, chargeDate);
-  if (!charged.ok) {
-    const { error: cleanupError } = await supabase
-      .from("commitments")
-      .delete()
-      .eq("id", commitmentId)
-      .eq("user_id", userId);
-    if (cleanupError) {
-      return {
-        ok: false,
-        erro: `${charged.erro} A compensação do compromisso também falhou: ${cleanupError.message}`,
-      };
-    }
-    return { ok: false, erro: charged.erro };
-  }
-
+  const command = { purchase, confirmed: options.confirmed ?? false };
+  const row: CommitmentRow = { ...purchase, id: "", active: true, last_charge_at: null };
+  const due = purchase.next_charge_at;
+  const event =
+    due <= getLocalDateString() ? await prepareCharge(supabase, userId, row, due) : null;
+  if (event && !event.ok) return event;
+  const result = await applyEvent(supabase, {
+    ...command,
+    ...(event ? { transaction: event.transaction, advance: event.advance } : {}),
+  });
+  if (!result.ok) return result;
   return {
     ok: true,
-    duplicate: false,
-    compromissoId: commitmentId,
-    ...(charged.transacao_id ? { transacao_id: charged.transacao_id } : {}),
-    parcela_materializada: !charged.duplicado,
-    parcela_atual: commitment.installment_current ?? 1,
-    total_parcelas: commitment.installment_total ?? input.total_parcelas,
+    duplicate: result.replayed,
+    compromissoId: result.id,
+    ...(result.tx ? { transacao_id: result.tx } : {}),
+    parcela_materializada: !!result.tx && !result.replayed,
+    parcela_atual: result.current ?? 1,
+    total_parcelas: input.total_parcelas,
   };
 }
 
@@ -524,39 +527,58 @@ export async function chargeCommitment(
   row: CommitmentRow,
   chargeISO?: string,
 ) {
-  const charge = chargeISO ?? row.next_charge_at ?? getLocalDateString();
+  const charge = chargeISO ?? row.next_charge_at;
+  if (
+    !charge ||
+    charge !== row.next_charge_at ||
+    !row.active ||
+    (row.commitment_type === "recurring" && !row.auto_generate)
+  )
+    return { ok: false as const, erro: "O compromisso mudou ou está inativo. Atualize a Agenda." };
+  const event = await prepareCharge(supabase, userId, row, charge);
+  if (!event.ok) return event;
+  const result = await applyEvent(supabase, {
+    expected: row,
+    transaction: event.transaction,
+    advance: event.advance,
+  });
+  if (!result.ok) return result;
+  if (!result.tx) throw new Error("Lançamento não confirmado.");
+  return {
+    ok: true as const,
+    duplicado: result.replayed,
+    transacao_id: result.tx,
+    valor: event.transaction.amount,
+    descricao: row.description,
+    data: charge,
+    parcela_registrada: event.transaction.installment_number,
+    total_parcelas: row.installment_total,
+    proxima_cobranca: event.advance.next_charge_at,
+    concluido: !event.advance.active,
+  };
+}
+
+async function prepareCharge(
+  supabase: AuthedClient,
+  userId: string,
+  row: CommitmentRow,
+  charge: string,
+) {
   const periodKey = periodKeyFor(row, charge);
-
-  const { data: existing } = await supabase
-    .from("transactions")
-    .select("id")
-    .eq("commitment_id", row.id)
-    .eq("period_key", periodKey)
-    .maybeSingle();
-
-  if (existing) {
-    return { ok: true as const, duplicado: true, transacao_id: existing.id };
-  }
 
   const isInstallment = row.commitment_type === "installment";
   const current = row.installment_current ?? 1;
 
-  // A deactivated card remains historical data, but must not silently receive
-  // a new credit charge. The user can reassign the commitment before retrying.
-  if (row.payment_method === "credit_card" && row.card_id) {
-    await assertActiveOwnedCreditCard(supabase, userId, row.card_id);
-  }
-
-  const billing = await resolveBillingSnapshot(supabase, userId, {
-    kind: row.transaction_kind,
-    paymentMethod: row.payment_method,
-    cardId: row.card_id,
-    occurredAt: charge,
-  });
-
-  const installmentAmount = installmentAmountFor(row, current);
-
+  let billing;
+  let installmentAmount: number;
   try {
+    billing = await resolveBillingSnapshot(supabase, userId, {
+      kind: row.transaction_kind,
+      paymentMethod: row.payment_method,
+      cardId: row.card_id,
+      occurredAt: charge,
+    });
+    installmentAmount = installmentAmountFor(row, current);
     await assertPostCutoverCashMovement(supabase, userId, {
       kind: row.transaction_kind as "income" | "expense",
       amount: installmentAmount,
@@ -566,79 +588,41 @@ export async function chargeCommitment(
   } catch (error) {
     return {
       ok: false as const,
-      erro:
-        error instanceof Error
-          ? error.message
-          : "Movimentação anterior ao acompanhamento de caixa.",
+      erro: error instanceof Error ? error.message : "Não foi possível validar o cartão e o caixa.",
     };
   }
 
-  const { data: created, error } = await supabase
-    .from("transactions")
-    .insert({
-      user_id: userId,
-      kind: row.transaction_kind,
-      amount: installmentAmount,
-      category: row.category,
-      description: row.description,
-      occurred_at: charge,
-      parceled: isInstallment,
-      installment_number: isInstallment ? current : null,
-      installment_total: isInstallment ? row.installment_total : null,
-      installment_total_amount: row.installment_total_amount
-        ? Number(row.installment_total_amount)
-        : null,
-      commitment_id: row.id,
-      period_key: periodKey,
-      recurrence_label: isInstallment ? null : frequencyLabel(row),
-      payment_method: row.payment_method,
-      card_id: row.card_id,
-      ...billing,
-    } as never)
-    .select("id")
-    .maybeSingle();
-
-  if (error) return { ok: false as const, erro: error.message };
-
+  const transaction = {
+    user_id: userId,
+    kind: row.transaction_kind,
+    amount: installmentAmount,
+    category: row.category,
+    description: row.description,
+    occurred_at: charge,
+    parceled: isInstallment,
+    installment_number: isInstallment ? current : null,
+    installment_total: isInstallment ? row.installment_total : null,
+    installment_total_amount: row.installment_total_amount
+      ? Number(row.installment_total_amount)
+      : null,
+    period_key: periodKey,
+    recurrence_label: isInstallment ? null : frequencyLabel(row),
+    payment_method: row.payment_method,
+    card_id: row.card_id,
+    ...billing,
+  };
   const frequency = (isInstallment ? "monthly" : (row.frequency ?? "monthly")) as Frequency;
   const nextCharge = advanceDate(charge, frequency, row.due_day);
   const finished =
     isInstallment && row.installment_total ? current >= row.installment_total : false;
 
-  const patch: Record<string, unknown> = {
+  const advance = {
     last_charge_at: charge,
     next_charge_at: finished ? null : nextCharge,
     active: !finished,
-    updated_at: new Date().toISOString(),
+    ...(isInstallment && !finished ? { installment_current: current + 1 } : {}),
   };
-  if (isInstallment && !finished) patch["installment_current"] = current + 1;
-
-  const { error: commitmentError } = await supabase
-    .from("commitments")
-    .update(patch as never)
-    .eq("id", row.id);
-
-  if (commitmentError) {
-    // Keep the write path compensating-safe: do not leave a materialized
-    // transaction behind when advancing its source commitment fails.
-    if (created?.id) {
-      await supabase.from("transactions").delete().eq("id", created.id);
-    }
-    return { ok: false as const, erro: commitmentError.message };
-  }
-
-  return {
-    ok: true as const,
-    duplicado: false,
-    transacao_id: created?.id,
-    valor: installmentAmount,
-    descricao: row.description,
-    data: charge,
-    parcela_registrada: isInstallment ? current : null,
-    total_parcelas: isInstallment ? row.installment_total : null,
-    proxima_cobranca: finished ? null : nextCharge,
-    concluido: finished,
-  };
+  return { ok: true as const, transaction, advance };
 }
 
 /** Compromissos que vencem hoje (usados nos lembretes inteligentes). */
@@ -650,12 +634,13 @@ export async function dueToday(supabase: AuthedClient) {
   const pending: CommitmentRow[] = [];
   for (const row of due) {
     const periodKey = periodKeyFor(row, row.next_charge_at!);
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("transactions")
       .select("id")
       .eq("commitment_id", row.id)
       .eq("period_key", periodKey)
       .maybeSingle();
+    if (error) throw new Error(error.message);
     if (!data) pending.push(row);
   }
   return pending;
@@ -670,17 +655,36 @@ export async function syncDueCommitments(supabase: AuthedClient, userId: string)
   const today = getLocalDateString();
   const rows = await listCommitments(supabase);
   const gerados: string[] = [];
+  let settings: Awaited<ReturnType<typeof getCashBalanceSettings>> | undefined;
 
   for (const row of rows) {
     if (row.commitment_type !== "recurring" || !row.auto_generate) continue;
-    let guard = 0;
     let cursor: CommitmentRow = row;
-    while (cursor.next_charge_at && cursor.next_charge_at < today && guard < 24) {
-      guard += 1;
+    const frequency = (row.frequency ?? "monthly") as Frequency;
+    if (row.next_charge_at && row.next_charge_at < today && row.payment_method !== "credit_card") {
+      if (settings === undefined) settings = await getCashBalanceSettings(supabase, userId);
+      if (settings) {
+        const cutoff = localDateAtActivation(settings.activated_at);
+        let next = row.next_charge_at;
+        while (next < cutoff) next = advanceDate(next, frequency, row.due_day);
+        if (next !== row.next_charge_at) {
+          const skipped = await applyEvent(supabase, {
+            expected: row,
+            skipOld: true,
+            advance: { next_charge_at: next },
+          });
+          if (!skipped.ok) throw new Error(skipped.erro);
+          cursor = { ...row, next_charge_at: next };
+        }
+      }
+    }
+    let generated = 0;
+    while (cursor.next_charge_at && cursor.next_charge_at < today) {
+      if (++generated > 24)
+        throw new Error("Há mais vencimentos pendentes. Atualize para concluir a sincronização.");
       const result = await chargeCommitment(supabase, userId, cursor, cursor.next_charge_at);
-      if (!result.ok) break;
+      if (!result.ok) throw new Error(result.erro);
       if (!result.duplicado) gerados.push(cursor.description);
-      const frequency = (cursor.frequency ?? "monthly") as Frequency;
       cursor = {
         ...cursor,
         last_charge_at: cursor.next_charge_at,
@@ -688,7 +692,6 @@ export async function syncDueCommitments(supabase: AuthedClient, userId: string)
       };
     }
   }
-
   return { gerados, total: gerados.length };
 }
 
@@ -708,7 +711,7 @@ export async function commitmentsSummary(supabase: AuthedClient) {
     gasto_fixo_mensal: recorrencias
       .filter((r) => r.transaction_kind === "expense")
       .reduce((s, r) => s + monthlyEquivalent(r), 0),
-    parcelas_mensais: parcelamentos.reduce((s, r) => s + Number(r.amount), 0),
+    parcelas_mensais: parcelamentos.reduce((s, r) => s + installmentAmountFor(r), 0),
     comprometimento_mensal_total: rows
       .filter((r) => r.transaction_kind === "expense")
       .reduce((s, r) => s + monthlyEquivalent(r), 0),

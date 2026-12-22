@@ -10,6 +10,8 @@ const nitroPreset =
   process.env["NITRO_PRESET"]?.trim() || (process.env["VERCEL"] === "1" ? "vercel" : "node-server");
 
 export default defineConfig({
+  // Let Start strip server-only branches before Vite bundles dependencies in dev.
+  vite: { optimizeDeps: { exclude: ["@tanstack/start-client-core"] } },
   nitro: {
     preset: nitroPreset,
   },

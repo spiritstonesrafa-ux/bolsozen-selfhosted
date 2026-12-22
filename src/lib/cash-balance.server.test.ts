@@ -251,53 +251,57 @@ describe("initial balance zero contract", () => {
     expect(calculateCashBalance(zeroSettings, [], [])).not.toEqual({ status: "NOT_CONFIGURED" });
   });
 
-  it("paginates post-cutover transactions and settlements past 1,000 rows", async () => {
-    const allTransactions = Array.from({ length: 1205 }, (_, i) => ({
-      id: `tx-${i}`,
-      kind: "income",
-      amount: 1,
-      payment_method: "pix",
-      created_at: settings.activated_at,
-    }));
-    const allSettlements = Array.from({ length: 1005 }, (_, i) => ({
-      id: `st-${i}`,
-      amount: 0.5,
-      paid_at: settings.activated_at,
-    }));
-    const client = {
-      from(table: string) {
-        let rangeStart = 0;
-        let rangeEnd = 999;
-        const chain: Record<string, (...args: never[]) => unknown> = {
-          select: () => chain,
-          eq: () => chain,
-          gte: () => chain,
-          order: () => chain,
-          range: (from: number, to: number) => {
-            rangeStart = from;
-            rangeEnd = to;
-            return chain;
-          },
-          maybeSingle: () => Promise.resolve({ data: settings, error: null }),
-          then: (resolve: (value: unknown) => unknown) => {
-            const source = table === "transactions" ? allTransactions : allSettlements;
-            return Promise.resolve({
-              data: source.slice(rangeStart, rangeEnd + 1),
-              error: null,
-            }).then(resolve);
-          },
-        };
-        return chain;
-      },
-    } as never;
+  it.each([100, 1000])(
+    "paginates post-cutover transactions and settlements with cap %i",
+    async (cap) => {
+      const allTransactions = Array.from({ length: 1205 }, (_, i) => ({
+        id: `tx-${i}`,
+        kind: "income",
+        amount: 1,
+        payment_method: "pix",
+        created_at: settings.activated_at,
+      }));
+      const allSettlements = Array.from({ length: 1005 }, (_, i) => ({
+        id: `st-${i}`,
+        amount: 0.5,
+        paid_at: settings.activated_at,
+      }));
+      const client = {
+        from(table: string) {
+          let rangeStart = 0;
+          let rangeEnd = 999;
+          const chain: Record<string, (...args: never[]) => unknown> = {
+            select: () => chain,
+            eq: () => chain,
+            gte: () => chain,
+            order: () => chain,
+            range: (from: number, to: number) => {
+              rangeStart = from;
+              rangeEnd = to;
+              return chain;
+            },
+            maybeSingle: () => Promise.resolve({ data: settings, error: null }),
+            then: (resolve: (value: unknown) => unknown) => {
+              const source = table === "transactions" ? allTransactions : allSettlements;
+              return Promise.resolve({
+                data: source.slice(rangeStart, Math.min(rangeEnd + 1, rangeStart + cap)),
+                count: source.length,
+                error: null,
+              }).then(resolve);
+            },
+          };
+          return chain;
+        },
+      } as never;
 
-    const result = await getCashBalance(client, "user-1");
-    expect(result).toEqual({
-      status: "READY",
-      openingBalance: 1000,
-      transactionCashDelta: 1205,
-      settlementCashDelta: -502.5,
-      balance: 1702.5,
-    });
-  });
+      const result = await getCashBalance(client, "user-1");
+      expect(result).toEqual({
+        status: "READY",
+        openingBalance: 1000,
+        transactionCashDelta: 1205,
+        settlementCashDelta: -502.5,
+        balance: 1702.5,
+      });
+    },
+  );
 });

@@ -67,7 +67,10 @@ function Goals() {
   const contribute = useServerFn(addToGoal);
   const remove = useServerFn(deleteGoal);
 
-  const { data, isLoading } = useQuery({ queryKey: queryKeys.goals, queryFn: () => fetchGoals() });
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: queryKeys.goals,
+    queryFn: () => fetchGoals(),
+  });
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: queryKeys.goals });
@@ -108,12 +111,41 @@ function Goals() {
 
   const [celebrating, setCelebrating] = useState<string | null>(null);
 
+  type Contribution = { id: string; amount: number; operationId: string };
+  const { user } = Route.useRouteContext();
+  const storageKey = "bolsozen:pending-contribution:" + user.id;
+  const [uncertain, setPending] = useState<Contribution | null>(() => {
+    try {
+      const value = JSON.parse(sessionStorage.getItem(storageKey) ?? "null") as Contribution | null;
+      return value &&
+        typeof value.id === "string" &&
+        typeof value.operationId === "string" &&
+        [50, 100].includes(value.amount)
+        ? value
+        : null;
+    } catch {
+      return null;
+    }
+  });
+  function setUncertain(value: Contribution | null) {
+    setPending(value);
+    try {
+      if (value) sessionStorage.setItem(storageKey, JSON.stringify(value));
+      else sessionStorage.removeItem(storageKey);
+    } catch {
+      /* Browsers may restrict storage. Keep the in-memory key for this visit. */
+    }
+  }
   const contributeMutation = useMutation({
-    mutationFn: (vars: { id: string; amount: number; willComplete: boolean; goalId: string }) =>
-      contribute({ data: { id: vars.id, amount: vars.amount } }),
-    onSuccess: (_result, vars) => {
-      if (vars.willComplete) {
-        setCelebrating(vars.goalId);
+    mutationFn: (vars: { id: string; amount: number; operationId: string }) =>
+      contribute({ data: { id: vars.id, amount: vars.amount, operationId: vars.operationId } }),
+    onMutate: (vars) => {
+      setUncertain(vars);
+    },
+    onSuccess: (result) => {
+      setUncertain(null);
+      if (result.completed) {
+        setCelebrating(result.id);
         toast.success("Meta conquistada! 🎉 Que jornada linda.");
         window.setTimeout(() => setCelebrating(null), 2200);
       } else {
@@ -121,7 +153,11 @@ function Goals() {
       }
       invalidate();
     },
-    onError: () => toast.error("Não consegui atualizar agora."),
+    onError: (_error, vars) => {
+      setUncertain(vars);
+      invalidate();
+      toast.error("Não consegui confirmar o aporte. Confira o saldo e tente confirmar novamente.");
+    },
   });
 
   const removeMutation = useMutation({
@@ -192,12 +228,40 @@ function Goals() {
         </form>
       ) : null}
 
+      {isError && (
+        <div role="alert" className="zen-card mt-4 p-4">
+          Não consegui atualizar suas metas.{" "}
+          <Button onClick={() => void refetch()}>Tentar novamente</Button>
+        </div>
+      )}
+      {uncertain && !contributeMutation.isPending && (
+        <div role="alert" className="zen-card mt-4 space-y-2 p-4">
+          <p>
+            O aporte de {formatMoney(uncertain.amount)} em{" "}
+            {data?.find((g) => g.id === uncertain.id)?.title ?? "sua meta"} está sem confirmação.
+            Repetir a operação com o mesmo código evita um segundo aporte.
+          </p>
+          <Button
+            disabled={contributeMutation.isPending}
+            onClick={() => contributeMutation.mutate(uncertain)}
+          >
+            Confirmar o mesmo aporte
+          </Button>
+          <Button
+            variant="outline"
+            disabled={contributeMutation.isPending}
+            onClick={() => setUncertain(null)}
+          >
+            Já conferi o saldo
+          </Button>
+        </div>
+      )}
       <ul className="mt-4 space-y-3">
         {isLoading ? (
           [0, 1].map((item) => (
             <li key={item} className="h-36 animate-pulse rounded-3xl bg-muted" />
           ))
-        ) : (data ?? []).length === 0 ? (
+        ) : isError && !data?.length ? null : (data ?? []).length === 0 ? (
           <li className="zen-card p-6 text-center text-sm text-muted-foreground">
             Nenhuma meta ainda. Você também pode pedir ao Zen: “quero juntar R$500 para um curso”.
           </li>
@@ -304,13 +368,13 @@ function Goals() {
                       {[50, 100].map((amount) => (
                         <Button
                           key={amount}
+                          disabled={contributeMutation.isPending || !!uncertain || isError}
                           type="button"
                           onClick={() =>
                             contributeMutation.mutate({
                               id: goal.id,
-                              goalId: goal.id,
+                              operationId: crypto.randomUUID(),
                               amount,
-                              willComplete: saved + amount >= targetAmount,
                             })
                           }
                           variant="outline"

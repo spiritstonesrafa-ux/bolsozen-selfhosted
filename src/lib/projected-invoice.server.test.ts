@@ -86,6 +86,9 @@ function mockSupabase() {
           filters.push(["lte", column, value]);
           return chain;
         },
+        range() {
+          return chain;
+        },
         order() {
           return chain;
         },

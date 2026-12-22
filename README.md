@@ -129,15 +129,9 @@ O BolsoZen funciona integralmente sem depender de IA. O processamento financeiro
 
 ## Qualidade e homologação
 
-Na validação contínua mais recente do projeto:
+Na revisão local de dezembro, os 631 testes em 41 arquivos do Vitest, os 21 scripts de verificação e os 16 grupos de PostgreSQL passaram. O typecheck e o build passaram. O lint apresentou dez avisos preexistentes de Fast Refresh.
 
-- **588/588 testes unitários aprovados** (38 arquivos com Vitest);
-- **105 cenários Playwright** estruturados (com lock multiplataforma Windows/Linux);
-- `typecheck` (`tsc --noEmit`), `lint` (`eslint .`), testes e `build` validados automaticamente no GitHub Actions CI;
-- fluxos mobile e desktop validados;
-- acessibilidade e navegação por teclado validadas;
-- zero resíduo após os cenários E2E;
-- isolamento entre contas e integridade das faturas validados.
+O Playwright inclui 105 cenários. A validação autenticada completa exige um Supabase descartável e uma conta dedicada conforme `e2e/HARNESS.md`. O teste `node tests/financial-ui.mjs` usa o build com as variáveis fictícias da CI, Chrome instalado (Chromium no ambiente CI), sessão simulada e duas portas locais livres, 3538 e 53117. Ele cobre uma nova tentativa de aporte após perda da resposta, falha na consulta de metas, alteração entre páginas do histórico, recuperação da Agenda e uma pergunta que não pode criar despesas.
 
 A suíte cobre, entre outros pontos, criação e edição de lançamentos, esclarecimentos em múltiplas mensagens, compras parceladas consecutivas, pagamentos de fatura, metas, orçamentos, recorrências, histórico, Dashboard e proteção cross-account.
 
@@ -173,12 +167,18 @@ A aplicação ficará disponível em [http://localhost:3000](http://localhost:30
 
 ### Banco de dados (Supabase)
 
-Todas as **20 migrations SQL** (tabelas, policies RLS otimizadas, RPCs de fatura/agendamento e índices) estão versionadas em `supabase/migrations/` e devem ser aplicadas em ordem cronológica no seu projeto Supabase.
+Todas as **22 migrations SQL** (tabelas, policies RLS otimizadas, RPCs de fatura/agendamento e índices) estão versionadas em `supabase/migrations/` e devem ser aplicadas em ordem cronológica no seu projeto Supabase.
 
 Para habilitar o botão **Continuar com Google**:
 
 - crie um cliente OAuth 2.0 (Aplicativo da Web) no Google Cloud Console apontando o callback para `https://<seu-project-ref>.supabase.co/auth/v1/callback`;
 - ative o provedor **Google** e configure `Site URL` / `Redirect URLs` no painel **Authentication** do Supabase.
+
+### Integridade financeira
+
+A versão revisada requer as migrações `20261222170000_financial_integrity.sql` e `20261222183000_financial_retries.sql` antes da atualização do aplicativo. As regras de caixa, parcelas, faturas e metas estão em [Decisões da auditoria](DECISOES-AUDITORIA.md).
+
+Para testar SQL, use **somente um cluster PostgreSQL local descartável**. O teste cria um banco com nome aleatório, simula a autenticação e abre duas conexões. Ele cria os papéis de teste se necessário e deixa o banco disponível para inspeção. As duas migrações de integração com o agendador ficam fora deste teste. Instale as dependências com `npm ci --prefix tests/postgres --ignore-scripts`, configure `BOLSOZEN_TEST_PG_PORT` para a porta desse cluster e rode `node tests/postgres/financial-integrity.mjs`. O servidor deve aceitar a conexão do usuário local `postgres` com permissão de criar bancos e papéis.
 
 ### Deploy na Vercel
 
@@ -208,7 +208,7 @@ Configure as seguintes variáveis de ambiente na Vercel (`production` e `preview
 ```text
 src/routes/          rotas, páginas e endpoints (inclui /api/chat e /api/health)
 src/lib/             regras de domínio, roteador determinístico e serviços server-side
-supabase/migrations/ 20 migrations SQL versionadas com RLS otimizado
+supabase/migrations/ 22 migrations SQL versionadas com RLS otimizado
 e2e/                 cenários Playwright e infraestrutura de isolamento multiplataforma
 .github/workflows/   pipeline CI (typecheck, lint, testes unitários e build)
 ```
@@ -239,3 +239,9 @@ Desenvolvido por **Rafael** — estudante de Análise e Desenvolvimento de Siste
 ---
 
 > O BolsoZen é um projeto educacional de finanças pessoais e não substitui orientação financeira profissional.
+
+## Pagamentos de faturas e atualização do banco
+
+Aplique em ordem as migrações do projeto, incluindo `20260819090000_partial_card_settlement_foundation.sql`, `20261222170000_financial_integrity.sql` e `20261222183000_financial_retries.sql`, primeiro em um banco descartável. A aplicação usa as funções `finance_revision` e `apply_commitment_event` da última migração.
+
+O registro de pagamentos integrais e parciais vem desativado no exemplo. Após validar `record_card_invoice_payment` com um usuário de teste, defina `PARTIAL_SETTLEMENT_SCHEMA_ENABLED=true` no ambiente do servidor e reinicie a aplicação. Com `false` ou sem a variável, painel e chat permitem consultas e informam que o registro está indisponível. A variável não deve receber o prefixo VITE_.

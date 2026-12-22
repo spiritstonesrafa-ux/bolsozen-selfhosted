@@ -50,6 +50,39 @@ function memorySupabase(options: { closingDay?: number | null; dueDay?: number |
   let failTransactionInsert = false;
 
   const supabase = {
+    async rpc(
+      _name: string,
+      {
+        p_request: r,
+      }: {
+        p_request: {
+          transaction?: Record<string, unknown>;
+          expected?: CommitmentRow;
+          purchase?: Record<string, unknown>;
+          advance: Record<string, unknown>;
+        };
+      },
+    ) {
+      const id = r.expected?.id ?? "commitment-" + ++commitmentSequence;
+      const prev = transactions.find(
+        (t) => t["commitment_id"] === id && t["period_key"] === r.transaction?.["period_key"],
+      );
+      if (prev) return { data: { id, replayed: true, tx: prev["id"] }, error: null };
+      if (failTransactionInsert || failCommitmentUpdate)
+        return {
+          data: null,
+          error: new Error(
+            failTransactionInsert ? "TRANSACTION_INSERT_FAILED" : "COMMITMENT_UPDATE_FAILED",
+          ),
+        };
+      if (r.purchase) commitments.push({ ...r.purchase, id, ...r.advance });
+      const tx = "transaction-" + ++transactionSequence;
+      if (r.transaction) transactions.push({ ...r.transaction, commitment_id: id, id: tx });
+      return {
+        data: { id, tx, replayed: false, current: r.advance?.["installment_current"] },
+        error: null,
+      };
+    },
     from(table: string) {
       let operation: "select" | "insert" | "update" | "delete" = "select";
       let payload: Record<string, unknown> | null = null;
@@ -385,18 +418,18 @@ describe("commitment billing materialization", () => {
     const mock = memorySupabase();
     const first = await chargeCommitment(mock.supabase, "user-1", row(), "2026-08-17");
     const duplicate = await chargeCommitment(mock.supabase, "user-1", row(), "2026-08-17");
-    expect(first.duplicado).toBe(false);
+    expect(first).toMatchObject({ ok: true, duplicado: false });
     expect(duplicate).toMatchObject({ ok: true, duplicado: true, transacao_id: "transaction-1" });
     expect(mock.transactions).toHaveLength(1);
   });
 
-  it("compensates the transaction when commitment advancement fails", async () => {
+  it("does not need a compensating delete when atomic advancement fails", async () => {
     const mock = memorySupabase();
     mock.failCommitmentUpdate();
     const result = await chargeCommitment(mock.supabase, "user-1", row(), "2026-08-17");
     expect(result).toMatchObject({ ok: false, erro: "COMMITMENT_UPDATE_FAILED" });
     expect(mock.transactions).toHaveLength(0);
-    expect(mock.deletedTransactionIds).toEqual(["transaction-1"]);
+    expect(mock.deletedTransactionIds).toEqual([]);
   });
 
   it("keeps civil date rollover and clamping deterministic", () => {

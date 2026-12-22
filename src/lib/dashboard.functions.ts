@@ -55,7 +55,9 @@ export const getDashboardAnalyticsData = createServerFn({ method: "GET" })
     const period = monthPeriodFromParam(data?.month);
     const commitments = await listCommitments(supabase);
     const close = await getMonthlyClose(supabase, userId, period, { commitments });
-    const projection = buildKnownProjection(commitments, close.summary.balance);
+    const projection = close.isPartialPeriod
+      ? buildKnownProjection(commitments, close.summary.balance)
+      : null;
     const [profileResult, goalsResult, cashBalance, invoiceRows] = await Promise.all([
       supabase.from("profiles").select("display_name").eq("id", userId).maybeSingle(),
       supabase
@@ -81,6 +83,7 @@ export const getDashboardAnalyticsData = createServerFn({ method: "GET" })
     }));
 
     return {
+      invoicePaymentsEnabled: process.env["PARTIAL_SETTLEMENT_SCHEMA_ENABLED"] === "true",
       periodLabel: monthLabel(period.start, close.isPartialPeriod),
       isPartial: close.isPartialPeriod,
       today: {
@@ -120,14 +123,17 @@ export const getDashboardAnalyticsData = createServerFn({ method: "GET" })
         count: close.recurring.activeRecurringCount,
         monthlyEquivalent: close.recurring.monthlyRecurringEquivalent,
       },
-      projection: {
-        next7Days: { total: projection.next7Days.total, count: projection.next7Days.count },
-        remainingCurrentMonth: {
-          total: projection.remainingCurrentMonth.total,
-          count: projection.remainingCurrentMonth.count,
-        },
-        resultAfterKnownCommitments: projection.monthEndKnownProjection.resultAfterKnownCommitments,
-      },
+      projection: projection
+        ? {
+            next7Days: { total: projection.next7Days.total, count: projection.next7Days.count },
+            remainingCurrentMonth: {
+              total: projection.remainingCurrentMonth.total,
+              count: projection.remainingCurrentMonth.count,
+            },
+            resultAfterKnownCommitments:
+              projection.monthEndKnownProjection.resultAfterKnownCommitments,
+          }
+        : null,
       recentTransactions,
       goals: (goalsResult.data ?? []).slice(0, 2).map((goal) => ({
         id: goal.id,

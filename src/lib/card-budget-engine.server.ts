@@ -1,3 +1,4 @@
+import { readAllById } from "./read-pages.server";
 import type { AuthedClient } from "@/lib/finance.server";
 import { assertActiveOwnedCreditCard } from "@/lib/credit-cards.server";
 import { z } from "zod";
@@ -180,18 +181,14 @@ export async function getCardBudgetSummary(
     .eq("user_id", userId);
   if (cardsError) throw cardsError;
   const names = new Map((cards ?? []).map((card) => [card.id, card.name]));
-  const { data: transactions, error: transactionError } = await budgetClient(supabase)
-    .from("transactions")
-    .select("card_id, amount, kind, payment_method, occurred_at")
-    .eq("user_id", userId)
-    .eq("kind", "expense")
-    .eq("payment_method", "credit_card")
-    .gte("occurred_at", periodStart)
-    .lt("occurred_at", nextMonth(periodStart));
-  if (transactionError) throw transactionError;
+  const transactions = await cardExpenses(supabase, userId, periodStart);
   const spent = new Map<string, number>();
   for (const row of transactions ?? [])
-    if (row.card_id) spent.set(row.card_id, (spent.get(row.card_id) ?? 0) + Number(row.amount));
+    if (row.card_id)
+      spent.set(
+        row.card_id,
+        Math.round(((spent.get(row.card_id) ?? 0) + Number(row.amount)) * 100) / 100,
+      );
   return budgets.map((budget) =>
     summarizeCardBudget(
       budget,
@@ -201,6 +198,29 @@ export async function getCardBudgetSummary(
   );
 }
 
+async function cardExpenses(
+  supabase: AuthedClient,
+  userId: string,
+  periodStart: string,
+  cardId?: string,
+  category?: string,
+) {
+  return readAllById((after) => {
+    let query = supabase
+      .from("transactions")
+      .select("id,card_id,amount", { count: "exact" })
+      .eq("user_id", userId)
+      .eq("kind", "expense")
+      .eq("payment_method", "credit_card")
+      .gte("occurred_at", periodStart)
+      .lt("occurred_at", nextMonth(periodStart))
+      .order("id")
+      .limit(1000);
+    if (cardId) query = query.eq("card_id", cardId);
+    if (category) query = query.eq("category", category);
+    return after ? query.gt("id", after) : query;
+  });
+}
 export async function getCardSpendByMonth(
   supabase: AuthedClient,
   userId: string,
@@ -212,18 +232,14 @@ export async function getCardSpendByMonth(
     .select("id, name, active")
     .eq("user_id", userId);
   if (cardsError) throw cardsError;
-  const { data: transactions, error: transactionError } = await budgetClient(supabase)
-    .from("transactions")
-    .select("card_id, amount, kind, payment_method, occurred_at")
-    .eq("user_id", userId)
-    .eq("kind", "expense")
-    .eq("payment_method", "credit_card")
-    .gte("occurred_at", periodStart)
-    .lt("occurred_at", nextMonth(periodStart));
-  if (transactionError) throw transactionError;
+  const transactions = await cardExpenses(supabase, userId, periodStart);
   const spent = new Map<string, number>();
   for (const row of transactions ?? []) {
-    if (row.card_id) spent.set(row.card_id, (spent.get(row.card_id) ?? 0) + Number(row.amount));
+    if (row.card_id)
+      spent.set(
+        row.card_id,
+        Math.round(((spent.get(row.card_id) ?? 0) + Number(row.amount)) * 100) / 100,
+      );
   }
   return (cards ?? []).map((card) => ({
     cardId: card.id,
@@ -249,15 +265,6 @@ export async function getCardCategorySpend(
   period: string | Date,
 ): Promise<number> {
   const periodStart = normalizeCardBudgetPeriod(period);
-  const { data, error } = await budgetClient(supabase)
-    .from("transactions")
-    .select("card_id, amount, kind, payment_method, occurred_at, category")
-    .eq("user_id", userId)
-    .eq("card_id", cardId)
-    .eq("kind", "expense")
-    .eq("category", category)
-    .gte("occurred_at", periodStart)
-    .lt("occurred_at", nextMonth(periodStart));
-  if (error) throw error;
-  return (data ?? []).reduce((sum, row) => sum + Number(row.amount), 0);
+  const data = await cardExpenses(supabase, userId, periodStart, cardId, category);
+  return (data ?? []).reduce((sum, row) => sum + Math.round(Number(row.amount) * 100), 0) / 100;
 }

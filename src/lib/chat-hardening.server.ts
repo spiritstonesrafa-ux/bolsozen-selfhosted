@@ -5,6 +5,7 @@ export const RATE_LIMIT_MAX_REQUESTS = 30;
 export const RATE_LIMIT_WINDOW_MS = 60_000;
 
 export type ChatMessageInput = {
+  id?: string;
   role: "user" | "assistant";
   parts: Array<{ type?: unknown; text?: unknown }>;
   metadata?: unknown;
@@ -45,7 +46,11 @@ export function validateChatBody(body: unknown): ChatValidationResult {
     if (messageChars > MAX_MESSAGE_CHARS)
       return { ok: false, reason: "Mensagem excede o limite de tamanho.", status: 413 };
     totalChars += messageChars;
+    const id = message["id"];
+    if (id !== undefined && (typeof id !== "string" || !id.trim() || id.length > 160))
+      return { ok: false, reason: "Identificador de mensagem inválido.", status: 400 };
     messages.push({
+      ...(typeof id === "string" ? { id } : {}),
       role: message["role"] as "user" | "assistant",
       parts,
       metadata: message["metadata"],

@@ -1,5 +1,6 @@
+import { getLocalDateString } from "@/lib/local-date";
 import { createFileRoute } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
 import { Pencil, Plus, Search, Trash2, TrendingUp, Wallet, X } from "lucide-react";
@@ -78,13 +79,6 @@ const CATEGORIES = [
   "Outros",
 ] as const;
 
-function todayLocalISO(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
-    now.getDate(),
-  ).padStart(2, "0")}`;
-}
-
 type EditDraft = {
   id: string;
   kind: "income" | "expense";
@@ -109,7 +103,7 @@ function History() {
   const [newDescription, setNewDescription] = useState("");
   const [newAmount, setNewAmount] = useState("");
   const [newCategory, setNewCategory] = useState<string>("Outros");
-  const [newDate, setNewDate] = useState(todayLocalISO);
+  const [newDate, setNewDate] = useState(() => getLocalDateString());
   const [newPaymentMethod, setNewPaymentMethod] = useState<"" | "pix" | "cash" | "debit_card">("");
 
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
@@ -139,7 +133,16 @@ function History() {
     void queryClient.invalidateQueries({ queryKey: queryKeys.cardInvoice });
   };
 
-  const { data, isLoading } = useQuery({
+  const {
+    data: pages,
+    isLoading,
+    isError,
+    refetch,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+  } = useInfiniteQuery({
+    initialPageParam: 0,
     queryKey: [
       ...queryKeys.transactions,
       range,
@@ -148,9 +151,10 @@ function History() {
       categoryFilter,
       monthFilter,
     ],
-    queryFn: () =>
+    queryFn: ({ pageParam }) =>
       fetchTransactions({
         data: {
+          offset: pageParam,
           range,
           search: debouncedSearch,
           kind: kindFilter,
@@ -158,6 +162,10 @@ function History() {
           ...(monthFilter ? { month: monthFilter } : {}),
         },
       }),
+    getNextPageParam: (last, _pages, offset) =>
+      last.items.length && offset + last.items.length < last.count
+        ? offset + last.items.length
+        : undefined,
   });
 
   const createMutation = useMutation({
@@ -182,7 +190,7 @@ function History() {
       setNewDescription("");
       setNewAmount("");
       setNewCategory("Outros");
-      setNewDate(todayLocalISO());
+      setNewDate(getLocalDateString());
       setNewPaymentMethod("");
       toast.success("Lançamento registrado.");
       invalidateAll();
@@ -239,10 +247,13 @@ function History() {
     },
   });
 
-  const total = (data ?? []).reduce((sum, item) => {
-    if (item.historyType === "card_settlement") return sum;
-    return sum + (item.kind === "income" ? Number(item.amount) : -Number(item.amount));
-  }, 0);
+  const first = pages?.pages[0];
+  const changed = pages?.pages.some(
+    (page) =>
+      page.revision !== first?.revision || page.count !== first.count || page.total !== first.total,
+  );
+  const data = changed ? undefined : pages?.pages.flatMap((page) => page.items);
+  const total = changed ? undefined : first?.total;
 
   return (
     <AppShell
@@ -252,7 +263,7 @@ function History() {
         <Button
           type="button"
           onClick={() => {
-            setNewDate(todayLocalISO());
+            setNewDate(getLocalDateString());
             setCreateOpen(true);
           }}
           className="h-11 rounded-2xl surface-calm px-4 text-sm font-bold text-primary-foreground shadow-zen transition-transform hover:scale-[1.02] active:scale-95 motion-reduce:transform-none"
@@ -353,7 +364,9 @@ function History() {
 
       <p className="mt-4 px-1 text-sm text-muted-foreground">
         Saldo do período:{" "}
-        <span className="font-semibold tabular-nums text-foreground">{formatMoney(total)}</span>
+        <span className="font-semibold tabular-nums text-foreground">
+          {total === undefined ? "—" : formatMoney(total)}
+        </span>
       </p>
 
       <ul className="zen-card mt-3 divide-y divide-border">
@@ -368,6 +381,20 @@ function History() {
               <div className="h-4 w-16 animate-pulse rounded bg-muted" />
             </li>
           ))
+        ) : changed ? (
+          <li role="status" className="p-4">
+            O histórico mudou durante a consulta.{" "}
+            <Button
+              onClick={() => void queryClient.resetQueries({ queryKey: queryKeys.transactions })}
+            >
+              Atualizar histórico
+            </Button>
+          </li>
+        ) : isError && !data ? (
+          <li className="p-4">
+            Falha ao consultar o histórico.{" "}
+            <Button onClick={() => void refetch()}>Tentar novamente</Button>
+          </li>
         ) : (data ?? []).length === 0 ? (
           <li className="p-6 text-center text-sm text-muted-foreground">
             Nenhum registro encontrado para este filtro.
@@ -385,7 +412,8 @@ function History() {
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold">{item.description}</p>
                   <p className="truncate text-xs text-muted-foreground">
-                    Vencimento {formatDate(item.billing_due_date)} · Pagamento de fatura
+                    Pago em {formatDate(item.payment_date)} · Vencimento{" "}
+                    {formatDate(item.billing_due_date)}
                   </p>
                 </div>
                 <span className="shrink-0 text-right text-xs font-semibold tabular-nums sm:text-sm">
@@ -482,6 +510,19 @@ function History() {
           )
         )}
       </ul>
+      {!changed && hasNextPage && (
+        <Button
+          className="mt-3 w-full"
+          disabled={isFetchingNextPage}
+          onClick={() => void fetchNextPage()}
+        >
+          {isFetchingNextPage
+            ? "Carregando…"
+            : isError
+              ? "Tentar carregar mais uma vez"
+              : "Carregar mais"}
+        </Button>
+      )}
 
       <Dialog
         open={createOpen}

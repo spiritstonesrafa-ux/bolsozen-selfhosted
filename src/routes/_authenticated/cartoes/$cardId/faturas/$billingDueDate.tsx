@@ -173,7 +173,11 @@ function InvoiceContent({
               </h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 Fecha em{" "}
-                {formatDate(invoice.cycle.billingClosingDate ?? invoice.cycle.billingDueDate)}
+                {invoice.cycle.billingClosingDate
+                  ? formatDate(invoice.cycle.billingClosingDate)
+                  : invoice.charges.length
+                    ? "Por compra"
+                    : "—"}
                 {" · "}vence em {formatDate(invoice.cycle.billingDueDate)}
               </p>
               <Badge variant="secondary" className="mt-2" aria-label={`Status: ${status}`}>

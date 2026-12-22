@@ -1,3 +1,4 @@
+import { readOrderedPages } from "./read-pages.server";
 import type { AuthedClient } from "@/lib/finance.server";
 import type { PaymentMethod } from "@/lib/payment-methods";
 
@@ -190,36 +191,27 @@ export function calculateCashBalance(
   };
 }
 
-const CASH_BALANCE_PAGE_SIZE = 1000;
-
 async function fetchAllPostCutoverTransactions(
   supabase: AuthedClient,
   userId: string,
   activatedAt: string,
 ): Promise<CashBalanceTransaction[]> {
-  const rows: CashBalanceTransaction[] = [];
-  for (let offset = 0; ; offset += CASH_BALANCE_PAGE_SIZE) {
-    const { data, error } = await supabase
+  const rows = await readOrderedPages((start, end) =>
+    supabase
       .from("transactions")
-      .select("kind, amount, payment_method, created_at")
+      .select("kind, amount, payment_method, created_at", { count: "exact" })
       .eq("user_id", userId)
       .gte("created_at", activatedAt)
-      .order("created_at", { ascending: true })
-      .order("id", { ascending: true })
-      .range(offset, offset + CASH_BALANCE_PAGE_SIZE - 1);
-    if (error) throw error;
-    const page = data ?? [];
-    for (const row of page) {
-      rows.push({
-        kind: row.kind as "income" | "expense",
-        amount: row.amount,
-        paymentMethod: row.payment_method as PaymentMethod | null,
-        created_at: row.created_at,
-      });
-    }
-    if (page.length < CASH_BALANCE_PAGE_SIZE) break;
-  }
-  return rows;
+      .order("created_at")
+      .order("id")
+      .range(start, end),
+  );
+  return rows.map((row) => ({
+    kind: row.kind as "income" | "expense",
+    amount: row.amount,
+    paymentMethod: row.payment_method as PaymentMethod | null,
+    created_at: row.created_at,
+  }));
 }
 
 async function fetchAllPostCutoverSettlements(
@@ -227,22 +219,16 @@ async function fetchAllPostCutoverSettlements(
   userId: string,
   activatedAt: string,
 ): Promise<CashSettlement[]> {
-  const rows: CashSettlement[] = [];
-  for (let offset = 0; ; offset += CASH_BALANCE_PAGE_SIZE) {
-    const { data, error } = await supabase
+  return readOrderedPages((start, end) =>
+    supabase
       .from("card_settlements")
-      .select("amount, paid_at")
+      .select("amount,paid_at", { count: "exact" })
       .eq("user_id", userId)
       .gte("paid_at", activatedAt)
-      .order("paid_at", { ascending: true })
-      .order("id", { ascending: true })
-      .range(offset, offset + CASH_BALANCE_PAGE_SIZE - 1);
-    if (error) throw error;
-    const page = data ?? [];
-    rows.push(...(page as CashSettlement[]));
-    if (page.length < CASH_BALANCE_PAGE_SIZE) break;
-  }
-  return rows;
+      .order("paid_at")
+      .order("id")
+      .range(start, end),
+  );
 }
 
 export async function getCashBalance(

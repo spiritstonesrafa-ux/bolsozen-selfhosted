@@ -1,3 +1,4 @@
+import { readOrderedPages } from "./read-pages.server";
 import type { AuthedClient } from "@/lib/finance.server";
 import {
   getLocalDateString,
@@ -53,7 +54,7 @@ export function aggregateProjectedInvoice(
     (row) => row.card_id === cardId && row.billing_due_date === targetDueDate,
   );
   return {
-    amount: matching.reduce((sum, row) => sum + Number(row.amount), 0),
+    amount: matching.reduce((sum, row) => sum + Math.round(Number(row.amount) * 100), 0) / 100,
     transactionCount: matching.length,
   };
 }
@@ -63,24 +64,24 @@ async function loadInvoiceTransactions(
   userId: string,
   options: { cardId?: string; dueDate?: string; month?: { start: string; end: string } },
 ): Promise<ProjectedInvoiceTransaction[]> {
-  let query = supabase
-    .from("transactions")
-    .select("amount, card_id, billing_due_date")
-    .eq("user_id", userId)
-    .eq("kind", "expense")
-    .eq("payment_method", "credit_card")
-    .not("card_id", "is", null)
-    .not("billing_due_date", "is", null);
-  if (options.cardId) query = query.eq("card_id", options.cardId);
-  if (options.dueDate) query = query.eq("billing_due_date", options.dueDate);
-  if (options.month) {
-    query = query
-      .gte("billing_due_date", options.month.start)
-      .lte("billing_due_date", options.month.end);
-  }
-  const { data, error } = await query;
-  if (error) throw error;
-  return (data ?? []) as ProjectedInvoiceTransaction[];
+  return readOrderedPages((start, end) => {
+    let query = supabase
+      .from("transactions")
+      .select("amount, card_id, billing_due_date", { count: "exact" })
+      .eq("user_id", userId)
+      .eq("kind", "expense")
+      .eq("payment_method", "credit_card")
+      .not("card_id", "is", null)
+      .not("billing_due_date", "is", null);
+    if (options.cardId) query = query.eq("card_id", options.cardId);
+    if (options.dueDate) query = query.eq("billing_due_date", options.dueDate);
+    if (options.month) {
+      query = query
+        .gte("billing_due_date", options.month.start)
+        .lte("billing_due_date", options.month.end);
+    }
+    return query.order("id").range(start, end);
+  });
 }
 
 export function findCardsByReference(text: string, cards: CreditCard[]): CreditCard[] {
@@ -179,13 +180,14 @@ export async function projectedCardTotalForCurrentMonth(
   const byCard = cards
     .map((card) => ({
       card,
-      amount: rows
-        .filter((row) => row.card_id === card.id)
-        .reduce((sum, row) => sum + Number(row.amount), 0),
+      amount:
+        rows
+          .filter((row) => row.card_id === card.id)
+          .reduce((sum, row) => sum + Math.round(Number(row.amount) * 100), 0) / 100,
     }))
     .filter((item) => item.amount > 0);
   return {
-    amount: byCard.reduce((sum, item) => sum + item.amount, 0),
+    amount: byCard.reduce((sum, item) => sum + Math.round(item.amount * 100), 0) / 100,
     transactionCount: rows.length,
     byCard,
   };

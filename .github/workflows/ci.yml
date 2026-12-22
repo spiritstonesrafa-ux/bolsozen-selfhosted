@@ -10,6 +10,14 @@ jobs:
   test:
     name: Typecheck, Lint, Unit Tests & Build
     runs-on: ubuntu-latest
+    env:
+      VITE_SUPABASE_URL: https://example.supabase.co
+      VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_ci_placeholder
+      VITE_SUPABASE_PROJECT_ID: ci-placeholder
+      SUPABASE_URL: https://example.supabase.co
+      SUPABASE_PUBLISHABLE_KEY: sb_publishable_ci_placeholder
+      AI_PROVIDER: disabled
+      E2E_BASE_URL: http://127.0.0.1:3000
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,9 +40,59 @@ jobs:
       - name: Run Unit Tests
         run: npm test
 
+      - name: Smoke tests
+        run: |
+          for test in scripts/smoke-*.mjs; do node "$test"; done
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Password recovery in development
+        run: |
+          node node_modules/vite/bin/vite.js dev --host 127.0.0.1 --port 3000 --strictPort &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          curl --retry 30 --retry-delay 2 --retry-connrefused --fail "$E2E_BASE_URL/auth" -o /dev/null
+          npx playwright test password-recovery --grep-invert "keeps normal login" --reporter=list
+
       - name: Production Build
-        env:
-          VITE_SUPABASE_URL: https://example.supabase.co
-          VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_ci_placeholder
-          VITE_SUPABASE_PROJECT_ID: ci-placeholder
         run: npm run build
+
+      - name: Public browser tests
+        env:
+          PORT: 3001
+          HOST: 127.0.0.1
+          E2E_BASE_URL: http://127.0.0.1:3001
+        run: |
+          node .output/server/index.mjs &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          curl --retry 30 --retry-delay 2 --retry-connrefused --fail "$E2E_BASE_URL/auth" -o /dev/null
+          npx playwright test password-recovery csp-nonce security-headers --grep-invert "keeps normal login|authenticated UI" --reporter=list
+
+      - name: Financial flows with local fixtures
+        run: node tests/financial-ui.mjs
+
+  postgres:
+    name: Financial SQL and concurrency
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+      - run: npm ci --prefix tests/postgres --ignore-scripts
+      - run: node tests/postgres/financial-integrity.mjs
+        env:
+          BOLSOZEN_TEST_PG_PORT: 5432
+          PGPASSWORD: local_ci_only

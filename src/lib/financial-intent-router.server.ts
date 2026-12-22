@@ -1,3 +1,4 @@
+import { readAllById } from "./read-pages.server";
 import { z } from "zod";
 import type { AuthedClient } from "@/lib/finance.server";
 import { toISODate } from "@/lib/finance.server";
@@ -13,6 +14,9 @@ import {
   createInstallmentPurchase,
   dueToday,
   frequencyLabel,
+  installmentAmountFor,
+  serializeCommitment,
+  nextDueFromDay,
   listCommitments,
   monthlyEquivalent,
   commitmentInputSchema,
@@ -34,9 +38,7 @@ import {
   type FinancialQueryPeriod,
 } from "@/lib/financial-query-engine.server";
 import {
-  financialCategorySchema,
   findFinancialCategoryInText,
-  financialDateSchema,
   normalizeFinancialCategory,
   positiveAmountSchema,
 } from "@/lib/financial-validation";
@@ -60,8 +62,8 @@ import {
   needsPaymentMethodClarification,
   resolvePaymentFromText,
 } from "@/lib/zen-payment-resolution";
-import { resolveBillingSnapshot } from "@/lib/billing-snapshot.server";
-import { assertPostCutoverCashMovement } from "@/lib/cash-balance.server";
+import { createTransaction } from "./transaction-create.server";
+
 import {
   routeInvoiceIntent,
   type InvoiceIntentResult,
@@ -171,7 +173,7 @@ const INCOME_WORDS =
   /\b(recebi|entrou|ganhei|caiu|salario|salary|payment|pagamento|ordenado|wage|comissao)\b/i;
 const REFERENCE_EDIT_WORDS = /\b(?:foi|era)\s+\d/i;
 const EXPLICIT_NEW_EXPENSE_WORDS = /\b(?:gastei|paguei|comprei|passei|abastec\w*|coloquei)\b/i;
-const TRANSACTION_EDIT_WORDS =
+export const TRANSACTION_EDIT_WORDS =
   /\b(corrige|corrigir|altera|alterar|troca|trocar|muda|mudar|renomeia|renomear|na verdade|esse gasto foi|essa compra foi|esse lancamento foi)\b/i;
 const INSTALLMENT_PATTERN =
   /\b(?:em\s*)?(\d{1,3})\s*(?:x|vezes|parcelas?)\s*(?:(?:de|por)\s*)?(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\b/i;
@@ -183,9 +185,9 @@ const INSTALLMENT_COUNT_TOTAL_PATTERN =
   /\bparcelad[oa]?\s+em\s+(\d{1,3})\s*(?:x|vezes|parcelas?)\s+(?:por|de)\s*(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais?|rs?)?\b/i;
 const INSTALLMENT_COUNT_DE_AMOUNT_PATTERN =
   /\b(?:vou\s+pagar\s+em|dividi\s+em|ficou\s+em|em)?\s*(\d{1,3})\s+de\s+(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais?|rs?)?\b/i;
-const RECURRING_MARKER =
+export const RECURRING_MARKER =
   /\b(?:todo\s+(?:o\s+)?dia\s+\d{1,2}|todo\s+mes|cada\s+mes|mensal(?:mente)?|por\s+mes|semanal|toda\s+semana)\b/i;
-const RECURRING_DAY_PATTERN = /\b(?:todo\s+(?:o\s+)?dia|(?:no\s+)?dia)\s+(\d{1,2})\b/i;
+export const RECURRING_DAY_PATTERN = /\b(?:todo\s+(?:o\s+)?dia|(?:no\s+)?dia)\s+(\d{1,2})\b/i;
 const STRUCTURED_RECURRENCE_DESCRIPTION =
   /\b(?:por\s+m[e\u00ea]s|todo\s+m[e\u00ea]s|todos\s+os\s+meses|mensalmente|mensal|cada\s+m[e\u00ea]s|todo\s+(?:o\s+)?dia\s+\d{1,2}|(?:no\s+)?dia\s+\d{1,2})\b/gi;
 const GOAL_CONTEXT_WORDS = /\b(meta|objetivo|juntar|guardar)\b/i;
@@ -240,7 +242,7 @@ export function parseInstallment(text: string): ParsedInstallment | null {
   return null;
 }
 
-function fold(text: string): string {
+export function fold(text: string): string {
   return text
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -286,7 +288,7 @@ export function cleanRecurringDescription(
     : result;
 }
 
-function cleanDescription(text: string, fallback: string, dateExpression?: string): string {
+export function cleanDescription(text: string, fallback: string, dateExpression?: string): string {
   const recurring =
     /\b(?:recorr[eê]ncia|recorrente|assinatura|todo\s+(?:o\s+)?dia|todo\s+m[eê]s|mensal(?:mente)?)\b/i.test(
       text,
@@ -381,7 +383,7 @@ export function isDeterministicExpenseText(text: string): boolean {
   return EXPENSE_WORDS.test(folded) || fuelAction || passAction;
 }
 
-function editAmount(parsed: number[], folded: string): { next?: number; previous?: number } {
+export function editAmount(parsed: number[], folded: string): { next?: number; previous?: number } {
   if (!parsed.length) return {};
   if (parsed.length === 1) {
     const next = validAmount(parsed[0]!);
@@ -399,7 +401,7 @@ function editAmount(parsed: number[], folded: string): { next?: number; previous
   return next === null ? {} : { next };
 }
 
-function editDescription(text: string): string | undefined {
+export function editDescription(text: string): string | undefined {
   const generic = text.match(/\bpara\s+(.+)$/i);
   if (generic?.[1] && /descri|renomeia/i.test(fold(text)))
     return generic[1]
@@ -427,7 +429,7 @@ function editDescription(text: string): string | undefined {
   return undefined;
 }
 
-function editTerm(text: string, category?: string): string | undefined {
+export function editTerm(text: string, category?: string): string | undefined {
   if (category) return undefined;
   const match = fold(text).match(
     /\b(?:gasto|despesa|compra|receita)\s+(?:de\s+|da\s+|do\s+)?([a-z0-9]+(?:\s+[a-z0-9]+){0,2})/i,
@@ -547,77 +549,6 @@ function paymentForText(
   } as const;
 }
 
-async function createTransaction(
-  supabase: AuthedClient,
-  userId: string,
-  input: {
-    kind: "expense" | "income";
-    amount: number;
-    category: string;
-    description: string;
-    occurredAt?: string;
-    paymentMethod?: "pix" | "cash" | "debit_card" | "credit_card" | null;
-    cardId?: string | null;
-  },
-): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
-  const category = financialCategorySchema.safeParse(input.category);
-  const amount = positiveAmountSchema.safeParse(input.amount);
-  const date = financialDateSchema.safeParse(input.occurredAt ?? getLocalDateString());
-  if (!category.success || !amount.success || !date.success || !date.data) {
-    return { ok: false, error: "Dados financeiros inv\u00e1lidos." };
-  }
-  try {
-    await assertPostCutoverCashMovement(supabase, userId, {
-      kind: input.kind,
-      amount: amount.data,
-      paymentMethod: input.paymentMethod ?? null,
-      occurredAt: date.data,
-    });
-  } catch (error) {
-    return {
-      ok: false,
-      error:
-        error instanceof Error
-          ? error.message
-          : "Movimentação anterior ao acompanhamento de caixa.",
-    };
-  }
-  let billing;
-  try {
-    billing = await resolveBillingSnapshot(supabase, userId, {
-      kind: input.kind,
-      paymentMethod: input.paymentMethod ?? null,
-      cardId: input.cardId ?? null,
-      occurredAt: date.data,
-    });
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : "Cartão inválido." };
-  }
-  const { data, error } = await supabase
-    .from("transactions")
-    .insert({
-      user_id: userId,
-      kind: input.kind,
-      amount: amount.data,
-      category: category.data,
-      description: input.description,
-      occurred_at: date.data,
-      parceled: false,
-      installment_number: null,
-      installment_total: null,
-      installment_total_amount: null,
-      payment_method: input.paymentMethod ?? null,
-      card_id: input.cardId ?? null,
-      ...billing,
-    } as never)
-    .select("id")
-    .maybeSingle();
-  if (error || !data?.id) {
-    return { ok: false, error: error?.message ?? "N\u00e3o foi poss\u00edvel persistir." };
-  }
-  return { ok: true, id: data.id };
-}
-
 async function createGoal(
   supabase: AuthedClient,
   userId: string,
@@ -654,21 +585,10 @@ async function createCommitmentOnce(
   supabase: AuthedClient,
   userId: string,
   input: z.infer<typeof commitmentInputSchema>,
+  options: { operationId: string; confirmed: boolean },
 ): Promise<CommitmentOnceResult> {
-  const existing = await listCommitments(supabase, { term: input.descricao });
-  const duplicate = existing.find(
-    (row) =>
-      row.commitment_type === input.tipo &&
-      Number(row.amount) === input.valor &&
-      row.description.trim().toLowerCase() === input.descricao.trim().toLowerCase() &&
-      (input.tipo !== "recurring" ||
-        input.dia_vencimento === undefined ||
-        row.due_day === input.dia_vencimento) &&
-      (input.tipo !== "installment" || row.installment_total === input.total_parcelas),
-  );
-  if (duplicate) return { ok: true, duplicate: true, compromissoId: duplicate.id };
   if (input.tipo === "installment") {
-    const result = await createInstallmentPurchase(supabase, userId, input);
+    const result = await createInstallmentPurchase(supabase, userId, input, options);
     if (!result.ok) return { ok: false, erro: result.erro };
     return {
       ok: true,
@@ -678,6 +598,17 @@ async function createCommitmentOnce(
       ...(result.transacao_id ? { transacaoId: result.transacao_id } : {}),
     };
   }
+  const existing = await listCommitments(supabase, { term: input.descricao });
+  const duplicate = existing.find(
+    (row) =>
+      row.commitment_type === input.tipo &&
+      Number(row.amount) === input.valor &&
+      row.description.trim().toLowerCase() === input.descricao.trim().toLowerCase() &&
+      (input.tipo !== "recurring" ||
+        input.dia_vencimento === undefined ||
+        row.due_day === input.dia_vencimento),
+  );
+  if (duplicate) return { ok: true, duplicate: true, compromissoId: duplicate.id };
   const result = await createCommitment(supabase, userId, input);
   if (!result.ok) return { ok: false, erro: result.erro };
   return { ok: true, duplicate: false, compromissoId: result.compromisso.id };
@@ -719,9 +650,11 @@ function installmentText(row: {
     row.total_parcelas +
     ", " +
     money(row.valor_parcela) +
-    " por parcela. Ainda faltam " +
+    (row.parcelas_restantes === 1
+      ? " nesta parcela. Ainda falta "
+      : " nesta parcela. Ainda faltam ") +
     row.parcelas_restantes +
-    " parcelas, totalizando " +
+    (row.parcelas_restantes === 1 ? " parcela, totalizando " : " parcelas, totalizando ") +
     money(row.valor_restante) +
     next
   );
@@ -730,13 +663,22 @@ function installmentText(row: {
 async function periodTotals(
   supabase: AuthedClient,
   period: { start: string; end: string },
+  payment?: string,
+  category?: string,
 ): Promise<{ income: number; expense: number; balance: number }> {
-  const { data } = await supabase
-    .from("transactions")
-    .select("kind, amount")
-    .gte("occurred_at", period.start)
-    .lte("occurred_at", period.end);
-  const rows = data ?? [];
+  const all = await readAllById((after) => {
+    const q = supabase
+      .from("transactions")
+      .select("id, kind, amount, category, payment_method", { count: "exact" })
+      .gte("occurred_at", period.start)
+      .lte("occurred_at", period.end)
+      .order("id")
+      .limit(1000);
+    return after ? q.gt("id", after) : q;
+  });
+  const rows = all.filter(
+    (r) => (!payment || r.payment_method === payment) && (!category || r.category === category),
+  );
   const income = rows
     .filter((row) => row.kind === "income")
     .reduce((sum, row) => sum + Number(row.amount), 0);
@@ -760,7 +702,7 @@ function queryLabel(period: FinancialQueryPeriod): string {
     .replace("esta semana", "esta semana");
 }
 
-function queryCategoryCandidate(folded: string): string | undefined {
+export function queryCategoryCandidate(folded: string): string | undefined {
   const candidate = folded
     .match(
       /\b(?:com|de|em)\s+([a-z0-9]+(?:\s+[a-z0-9]+){0,2}?)(?=\s+(?:este|essa|esse|m[eê]s|semana|hoje|ontem|julho|agosto|setembro|outubro|novembro|dezembro|janeiro|fevereiro|marco|abril|maio|junho)|[?!.,]|$)/i,
@@ -786,7 +728,7 @@ function isUnsupportedInstallmentConversion(folded: string): boolean {
   );
 }
 
-function isFinancialQuery(folded: string): boolean {
+export function isFinancialQuery(folded: string): boolean {
   return /\b(quanto|qual|quais|meus|minha|onde|categoria|total|gastos?|despesas?|receitas?)\b/.test(
     folded,
   );
@@ -928,14 +870,14 @@ async function routeQuery(
     const formatted = commitments.map((row) => {
       const total = row.installment_total ?? 0;
       const current = row.installment_current ?? 1;
-      const remaining = Math.max(0, total - current);
+      const serialized = serializeCommitment(row);
       return installmentText({
         descricao: row.description,
         parcela_atual: current,
         total_parcelas: total,
-        valor_parcela: Number(row.amount),
-        parcelas_restantes: remaining,
-        valor_restante: remaining * Number(row.amount),
+        valor_parcela: serialized.valor,
+        parcelas_restantes: serialized.parcelas_restantes ?? 0,
+        valor_restante: serialized.valor_restante ?? 0,
         proxima: row.next_charge_at,
       });
     });
@@ -961,7 +903,9 @@ async function routeQuery(
       "query",
       rows.length
         ? "Hoje vencem: " +
-            rows.map((row) => row.description + ", " + money(Number(row.amount))).join("; ") +
+            rows
+              .map((row) => row.description + ", " + money(installmentAmountFor(row)))
+              .join("; ") +
             "."
         : "Hoje n\u00e3o h\u00e1 compromissos vencendo.",
     );
@@ -1007,7 +951,7 @@ async function routeQuery(
                 (row) =>
                   row.description +
                   ", " +
-                  money(Number(row.amount)) +
+                  money(installmentAmountFor(row)) +
                   " (" +
                   frequencyLabel(row) +
                   ")",
@@ -1032,7 +976,11 @@ async function routeQuery(
             rows
               .map(
                 (row) =>
-                  row.description + ", " + money(Number(row.amount)) + " em " + row.next_charge_at,
+                  row.description +
+                  ", " +
+                  money(installmentAmountFor(row)) +
+                  " em " +
+                  row.next_charge_at,
               )
               .join("; ") +
             "."
@@ -1111,6 +1059,7 @@ export async function routeFinancialIntent({
   userId,
   cards = [],
   conversation = [],
+  operationId = crypto.randomUUID(),
   deleteTransactionId,
 }: {
   text: string;
@@ -1118,12 +1067,77 @@ export async function routeFinancialIntent({
   userId: string;
   cards?: CreditCard[];
   conversation?: ConversationMessage[];
+  operationId?: string;
   deleteTransactionId?: string;
 }): Promise<FinancialRouterResult> {
-  const normalized = text.trim();
+  const confirmation = /\s+confirmo nova compra[.!]?$/iu;
+  const confirmed = confirmation.test(text.trim());
+  const normalized = text.trim().replace(confirmation, "");
   const folded = fold(normalized);
   if (!normalized) return { handled: false, skipLLM: false };
 
+  // A time span is never a monetary value. Resolve it before any write path.
+  const readQuestion =
+    /\b(?:quanto|quantos|quantas|qual|quais|quando|onde|como|quanto\s+ja)\b/.test(folded) ||
+    normalized.endsWith("?");
+  const rolling = /\bultimos?\s+(\d+)\s+dias?\b/.exec(folded);
+  if (
+    rolling &&
+    (readQuestion || /\b(?:gastei|recebi|saldo|gastos|despesas|receitas)\b/.test(folded))
+  ) {
+    const days = Number(rolling[1]);
+    if (
+      days < 1 ||
+      days > 3660 ||
+      !/\b(gasto|gastos|despesas?|gastei|saiu|saldo|recebi|entrou|receitas?)\b/.test(folded) ||
+      /\b(cartao|credito|debito|dinheiro)\b/.test(folded)
+    )
+      return directResult(
+        "query_error",
+        "ambiguous",
+        "Pode especificar o período e a categoria da consulta?",
+      );
+    const end = getLocalDateString();
+    const pix = /\bpix\b/.test(folded);
+    const category = findFinancialCategoryInText(folded);
+    try {
+      const totals = await periodTotals(
+        supabase,
+        { start: shiftCivilDate(end, 1 - days), end },
+        pix ? "pix" : undefined,
+        category,
+      );
+      const label =
+        " nos últimos " +
+        days +
+        " dias" +
+        (pix ? " via Pix" : "") +
+        (category ? " em " + category : "");
+      if (/\bsaldo\b/.test(folded))
+        return directResult(
+          "query_balance",
+          "query",
+          "Seu saldo" + label + " foi " + money(totals.balance) + ".",
+        );
+      if (/\b(recebi|entrou|receitas?)\b/.test(folded))
+        return directResult(
+          "query_income",
+          "query",
+          "Entraram " + money(totals.income) + label + ".",
+        );
+      return directResult(
+        "query_expense",
+        "query",
+        "Você gastou " + money(totals.expense) + label + ".",
+      );
+    } catch {
+      return directResult(
+        "query_error",
+        "error",
+        "Não consegui consultar o período completo. Tente novamente.",
+      );
+    }
+  }
   if (deleteTransactionId) return confirmDeleteTransactionById(supabase, deleteTransactionId);
 
   // Recurrence creation must claim its own incomplete flow before budget,
@@ -1263,7 +1277,7 @@ export async function routeFinancialIntent({
   }
 
   try {
-    const goalResult = await routeGoalIntent({ text: normalized, supabase, userId });
+    const goalResult = await routeGoalIntent({ text: normalized, supabase, userId, operationId });
     if (goalResult) {
       const isWrite = [
         "contribute_goal",
@@ -1377,6 +1391,15 @@ export async function routeFinancialIntent({
       "Não consegui analisar esse período agora. Tente novamente em alguns instantes.",
     );
   }
+  if (
+    readQuestion &&
+    /\b(gastei|recebi|paguei|comprei|saiu|entrou|gastos?|despesas?|receitas?|saldo)\b/.test(folded)
+  )
+    return directResult(
+      "query_error",
+      "ambiguous",
+      "Pode esclarecer o período ou a categoria da consulta?",
+    );
   const goalIntent =
     GOAL_CONTEXT_WORDS.test(folded) &&
     GOAL_ACTION_WORDS.test(folded) &&
@@ -1517,55 +1540,21 @@ export async function routeFinancialIntent({
       }
 
       const materialized = materializedResult.row;
-      const previousTransactionPayment = materialized
-        ? {
-            payment_method: materialized.payment_method ?? null,
-            card_id: materialized.card_id ?? null,
-          }
-        : null;
-
-      if (materialized) {
-        const patched = await applyTransactionPatch(supabase, userId, materialized.id, {
-          payment_method: "credit_card",
-          card_id: payment.card_id,
-        });
-        if (!patched.ok) {
-          return directResult(
-            "query_error",
-            "payment",
-            "Associei o compromisso, mas não consegui atualizar a parcela com segurança.",
-          );
-        }
-      }
-
-      let updatedCommitment;
-      try {
-        updatedCommitment = await updateCommitment(supabase, target.id, {
-          payment_method: "credit_card",
-          card_id: payment.card_id,
-        });
-      } catch (error) {
-        updatedCommitment = {
-          ok: false as const,
-          erro: error instanceof Error ? error.message : "Falha ao atualizar o parcelamento",
-        };
-      }
-      if (!updatedCommitment.ok) {
-        if (materialized && previousTransactionPayment) {
-          const rollback = await applyTransactionPatch(supabase, userId, materialized.id, {
-            payment_method: previousTransactionPayment.payment_method,
-            card_id: previousTransactionPayment.card_id,
+      const updated = materialized
+        ? await applyTransactionPatch(supabase, userId, materialized.id, {
+            payment_method: "credit_card",
+            card_id: payment.card_id,
+          })
+        : await updateCommitment(supabase, target.id, {
+            payment_method: "credit_card",
+            card_id: payment.card_id,
           });
-          if (!rollback.ok) {
-            console.error("[FIN_ROUTER_WRITE] installment_card_rollback_failed target=transaction");
-          }
-        }
+      if (!updated.ok)
         return directResult(
           "query_error",
           "payment",
-          "Não consegui associar o cartão ao parcelamento com segurança. Nenhum dado foi alterado.",
+          "Não consegui associar o cartão ao parcelamento. Nenhum dado foi alterado.",
         );
-      }
 
       return directResult(
         "edit_transaction_payment",
@@ -1720,24 +1709,7 @@ export async function routeFinancialIntent({
     }
 
     editStage = "patch";
-    let commitmentPayment: ReturnType<typeof paymentForText> | null = null;
-    if (paymentEdit && resolution.row.commitment_id) {
-      commitmentPayment = paymentForText(normalized, cards, { resolveContrast: true });
-      if ("error" in commitmentPayment) {
-        return directResult("query_error", "payment", commitmentPayment.error);
-      }
-      const commitmentResult = await updateCommitment(supabase, resolution.row.commitment_id, {
-        payment_method: commitmentPayment.payment_method,
-        card_id: commitmentPayment.card_id,
-      });
-      if (!commitmentResult.ok) {
-        return directResult(
-          "query_error",
-          "payment",
-          "Não consegui associar o cartão ao parcelamento com segurança. Nenhum dado foi alterado.",
-        );
-      }
-    }
+    // For materialized purchases the database propagates the payment atomically.
     const result = await applyTransactionPatch(supabase, userId, resolution.row.id, validated.data);
     if (!result.ok) {
       if (result.erro === INSTALLMENT_AMOUNT_EDIT_UNSUPPORTED) {
@@ -1755,6 +1727,13 @@ export async function routeFinancialIntent({
     }
 
     const changed = result.alterados;
+    if (!changed.length && paymentEdit)
+      return directResult(
+        "edit_transaction_payment",
+        "edit",
+        "O lançamento já usa essa forma de pagamento.",
+        { id: resolution.row.id },
+      );
     const intent: FinancialRouterIntent = changed.some(
       (column) => column === "payment_method" || column === "card_id",
     )
@@ -1802,6 +1781,22 @@ export async function routeFinancialIntent({
     }
     const payment = paymentForText(normalized, cards);
     if ("error" in payment) return directResult("create_installment", "payment", payment.error);
+    const dateReferences = folded.match(
+      /\b(?:dia\s+\d{1,2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|ontem|hoje|amanha)\b/g,
+    );
+    if ((dateReferences?.length ?? 0) > 1)
+      return directResult(
+        "date_error",
+        "ambiguous",
+        "Há mais de uma data na compra. Informe apenas a data da primeira cobrança do parcelamento.",
+      );
+    const firstCharge =
+      dateIntent.kind === "point"
+        ? dateIntent.dayOfMonth &&
+          /\b(?:primeira parcela|primeira cobranca|vence|vencimento)\b/.test(folded)
+          ? nextDueFromDay(dateIntent.dayOfMonth)
+          : dateIntent.date
+        : getLocalDateString();
     const input = commitmentInputSchema.safeParse({
       tipo: "installment",
       descricao: cleanInstallmentDescription(normalized),
@@ -1810,61 +1805,64 @@ export async function routeFinancialIntent({
       natureza: "expense",
       total_parcelas: total,
       dia_vencimento: dateIntent.kind === "point" ? dateIntent.dayOfMonth : undefined,
-      primeira_cobranca:
-        dateIntent.kind === "point" && !dateIntent.dayOfMonth ? dateIntent.date : undefined,
-      proxima_cobranca:
-        dateIntent.kind === "point" && !dateIntent.dayOfMonth ? dateIntent.date : undefined,
+      primeira_cobranca: firstCharge,
+      proxima_cobranca: firstCharge,
       parcela_atual: 1,
       valor_total: totalAmount,
       gerar_automaticamente: true,
       payment_method: payment.payment_method,
       card_id: payment.card_id,
     });
-    if (!input.success) return { handled: false, skipLLM: false };
+    if (!input.success)
+      return directResult(
+        "query_error",
+        "error",
+        "Confira os valores e o número de parcelas. Cada parcela deve ter pelo menos um centavo.",
+      );
 
     // A generic installment may already have materialized its first period
     // before the user supplies the card. In that case this is an assignment,
     // not a new purchase and never an amount edit: the commitment owns the
     // total while the transaction owns the installment-sized amount.
-    if (paymentEdit && !("error" in payment) && payment.payment_method === "credit_card") {
-      const existing = (await listCommitments(supabase)).find(
+    if (
+      paymentEdit &&
+      !explicitNewExpenseSignal &&
+      !("error" in payment) &&
+      payment.payment_method === "credit_card"
+    ) {
+      const candidates = (await listCommitments(supabase)).filter(
         (row) =>
           row.commitment_type === "installment" &&
+          !row.card_id &&
           row.installment_total === total &&
           Number(row.installment_total_amount ?? 0) === totalAmount,
       );
+      if (candidates.length > 1)
+        return directResult(
+          "query_error",
+          "ambiguous",
+          "Encontrei mais de um parcelamento sem cartão. Qual compra você quer alterar?",
+        );
+      const existing = candidates[0];
       if (existing) {
-        const commitmentResult = await updateCommitment(supabase, existing.id, {
-          payment_method: payment.payment_method,
-          card_id: payment.card_id,
-        });
-        if (!commitmentResult.ok) {
+        const found = await findMaterializedTransactionForCommitment(supabase, existing.id);
+        if (!found.ok)
           return directResult(
-            "create_installment",
+            "query_error",
             "payment",
-            "Não consegui associar o cartão ao parcelamento com segurança. Nenhum dado foi alterado.",
+            "Não consegui consultar a parcela. Tente novamente.",
           );
-        }
-        const { data: materialized } = await supabase
-          .from("transactions")
-          .select("id")
-          .eq("commitment_id", existing.id)
-          .order("installment_number", { ascending: true })
-          .limit(1)
-          .maybeSingle();
-        if (materialized?.id) {
-          const transactionResult = await applyTransactionPatch(supabase, userId, materialized.id, {
-            payment_method: payment.payment_method,
-            card_id: payment.card_id,
-          });
-          if (!transactionResult.ok) {
-            return directResult(
-              "create_installment",
-              "payment",
-              "Não consegui atualizar o cartão do parcelamento com segurança. Nenhum dado foi alterado.",
-            );
-          }
-        }
+        const materialized = found.row;
+        const patch = { payment_method: payment.payment_method, card_id: payment.card_id };
+        const updated = materialized
+          ? await applyTransactionPatch(supabase, userId, materialized.id, patch)
+          : await updateCommitment(supabase, existing.id, patch);
+        if (!updated.ok)
+          return directResult(
+            "query_error",
+            "payment",
+            "Não consegui alterar a forma de pagamento. Nenhum dado foi alterado.",
+          );
         return directResult(
           "edit_transaction_payment",
           "edit",
@@ -1873,12 +1871,19 @@ export async function routeFinancialIntent({
         );
       }
     }
-    const result = await createCommitmentOnce(supabase, userId, input.data);
+    const result = await createCommitmentOnce(supabase, userId, input.data, {
+      operationId,
+      confirmed,
+    });
     if (!result.ok) {
       return directResult(
         "create_installment",
         "create",
-        "N\u00e3o consegui criar o parcelamento com seguran\u00e7a: " + result.erro,
+        "N\u00e3o consegui criar o parcelamento com seguran\u00e7a: " +
+          result.erro +
+          " Considerei a primeira cobrança em " +
+          formatQueryDate(firstCharge) +
+          ".",
       );
     }
     return directResult(
@@ -1886,7 +1891,7 @@ export async function routeFinancialIntent({
       "create",
       result.duplicate
         ? "Esse parcelamento de " +
-            money(amount) +
+            money(totalAmount) +
             " em " +
             total +
             " parcelas j\u00e1 estava cadastrado."
@@ -1895,8 +1900,16 @@ export async function routeFinancialIntent({
             money(totalAmount) +
             " em " +
             total +
-            " parcelas e registrei a primeira parcela."
-          : "Criei o parcelamento de " + money(totalAmount) + " em " + total + " parcelas.",
+            " parcelas e registrei a primeira em " +
+            formatQueryDate(firstCharge) +
+            "."
+          : "Criei o parcelamento de " +
+            money(totalAmount) +
+            " em " +
+            total +
+            " parcelas. Primeira cobrança em " +
+            formatQueryDate(firstCharge) +
+            ".",
       {
         commitmentId: result.compromissoId,
         ...(result.transacaoId ? { id: result.transacaoId } : {}),
@@ -1929,7 +1942,10 @@ export async function routeFinancialIntent({
       card_id: payment.card_id,
     });
     if (!input.success) return { handled: false, skipLLM: false };
-    const result = await createCommitmentOnce(supabase, userId, input.data);
+    const result = await createCommitmentOnce(supabase, userId, input.data, {
+      operationId,
+      confirmed,
+    });
     if (!result.ok) {
       return directResult(
         "create_recurring",

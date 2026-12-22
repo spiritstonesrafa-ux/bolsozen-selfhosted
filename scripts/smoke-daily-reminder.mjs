@@ -147,6 +147,13 @@ const subscriptions = {
   ],
 };
 const fake = {
+  async rpc(name, args) {
+    assert.equal(name, "claim_daily_reminder_delivery");
+    const id = [args.p_user_id, args.p_notification_type, args.p_local_date].join(":");
+    if (deliveries.has(id)) return { data: [], error: null };
+    deliveries.add(id);
+    return { data: [{ id }], error: null };
+  },
   from(table) {
     const state = { table, filters: {} };
     const query = {
@@ -155,9 +162,17 @@ const fake = {
         state.filters[key] = value;
         return query;
       },
-      limit: () => query,
-      insert: (value) => {
-        state.insert = value;
+      order: (key) => {
+        state.sort = key;
+        return query;
+      },
+      gt: (key, value) => {
+        state.cursor = value;
+        assert.equal(key, state.sort);
+        return query;
+      },
+      limit: (n) => {
+        state.limit = n;
         return query;
       },
       update: (value) => {
@@ -166,21 +181,17 @@ const fake = {
       },
       maybeSingle: async () => {
         if (state.update) return { data: {}, error: null };
-        if (state.table === "notification_deliveries") {
-          const key =
-            String(state.insert.user_id) +
-            ":" +
-            String(state.insert.notification_type) +
-            ":" +
-            String(state.insert.local_date);
-          if (deliveries.has(key)) return { data: null, error: { code: "23505" } };
-          deliveries.add(key);
-          return { data: { id: key }, error: null };
-        }
         return { data: null, error: null };
       },
       then: (resolve) => {
-        if (state.table === "notification_preferences") return resolve({ data: rows, error: null });
+        if (state.table === "notification_preferences")
+          return resolve({
+            data: rows
+              .filter((row) => !state.cursor || row.user_id > state.cursor)
+              .sort((a, b) => a[state.sort].localeCompare(b[state.sort]))
+              .slice(0, state.limit),
+            error: null,
+          });
         if (state.table === "push_subscriptions")
           return resolve({ data: subscriptions[state.filters.user_id] ?? [], error: null });
         return resolve({ data: null, error: null });
@@ -197,6 +208,7 @@ const testSender = async (subscription, payload) => {
 };
 const first = await processDailyReminders({
   client: fake,
+  batchSize: 2,
   now: at("2026-08-13T23:00:00Z"),
   sender: testSender,
 });
@@ -204,18 +216,20 @@ assert.deepEqual(first, {
   processed: 4,
   due: 4,
   sent: 3,
-  failed: 1,
-  skipped: 0,
+  failed: 0,
+  skipped: 1,
   duplicateSkipped: 0,
 });
 assert.equal(sendCalls.length, 5);
 assert.deepEqual(sendCalls[0][0], { endpoint: "device-a", keys: { p256dh: "p1", auth: "a1" } });
 const second = await processDailyReminders({
   client: fake,
+  batchSize: 2,
   now: at("2026-08-13T23:00:00Z"),
   sender: testSender,
 });
-assert.equal(second.duplicateSkipped, 4);
+assert.equal(second.duplicateSkipped, 3);
+assert.equal(second.skipped, 1);
 assert.equal(sendCalls.length, 5);
 rows.push({ ...rows[0], user_id: "u5" });
 subscriptions.u5 = [
@@ -224,6 +238,7 @@ subscriptions.u5 = [
 ];
 const allFail = await processDailyReminders({
   client: fake,
+  batchSize: 2,
   now: at("2026-08-13T23:00:00Z"),
   sender: async (subscription, payload) => {
     sendCalls.push([subscription, payload]);

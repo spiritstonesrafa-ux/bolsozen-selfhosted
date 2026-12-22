@@ -1,3 +1,4 @@
+import { readAllById } from "./read-pages.server";
 import type { AuthedClient } from "@/lib/finance.server";
 import {
   civilDayDistance,
@@ -126,9 +127,11 @@ export function makeFinancialChange(current: number, previous: number): Financia
 export function calculateFinancialSummary(rows: AnalyticsTransaction[]): FinancialSummary {
   const incomeRows = rows.filter((row) => row.kind === "income");
   const expenseRows = rows.filter((row) => row.kind === "expense");
-  const incomeTotal = incomeRows.reduce((sum, row) => sum + Number(row.amount), 0);
-  const expenseTotal = expenseRows.reduce((sum, row) => sum + Number(row.amount), 0);
-  const balance = incomeTotal - expenseTotal;
+  const incomeTotal =
+    incomeRows.reduce((sum, row) => sum + Math.round(Number(row.amount) * 100), 0) / 100;
+  const expenseTotal =
+    expenseRows.reduce((sum, row) => sum + Math.round(Number(row.amount) * 100), 0) / 100;
+  const balance = Math.round((incomeTotal - expenseTotal) * 100) / 100;
   return {
     incomeTotal,
     expenseTotal,
@@ -143,11 +146,11 @@ export function calculateFinancialSummary(rows: AnalyticsTransaction[]): Financi
 
 export function calculateCategoryBreakdown(rows: AnalyticsTransaction[]): CategoryBreakdown[] {
   const expenses = rows.filter((row) => row.kind === "expense");
-  const total = expenses.reduce((sum, row) => sum + Number(row.amount), 0);
+  const total = expenses.reduce((sum, row) => sum + Math.round(Number(row.amount) * 100), 0) / 100;
   const grouped = new Map<string, { amount: number; count: number }>();
   for (const row of expenses) {
     const current = grouped.get(row.category) ?? { amount: 0, count: 0 };
-    current.amount += Number(row.amount);
+    current.amount = Math.round((current.amount + Number(row.amount)) * 100) / 100;
     current.count += 1;
     grouped.set(row.category, current);
   }
@@ -235,28 +238,22 @@ function previousPeriod(period: AnalyticsPeriod): AnalyticsPeriod {
   };
 }
 
-type TransactionQuery = {
-  select(columns: string): TransactionQuery;
-  gte(column: string, value: string): TransactionQuery;
-  lt(column: string, value: string): TransactionQuery;
-  order(
-    column: string,
-    options: { ascending: boolean },
-  ): Promise<{ data: AnalyticsTransaction[] | null; error: Error | null }>;
-};
-
 async function loadTransactions(
   supabase: AuthedClient,
   period: AnalyticsPeriod,
 ): Promise<AnalyticsTransaction[]> {
   const endExclusiveISO = shiftCivilDate(period.end, 1);
-  const query = (supabase.from("transactions") as unknown as TransactionQuery)
-    .select("id, kind, amount, category, description, occurred_at")
-    .gte("occurred_at", period.start)
-    .lt("occurred_at", endExclusiveISO);
-  const { data, error } = await query.order("occurred_at", { ascending: false });
-  if (error) throw error;
-  return data ?? [];
+  const rows = await readAllById((after) => {
+    const query = supabase
+      .from("transactions")
+      .select("id, kind, amount, category, description, occurred_at", { count: "exact" })
+      .gte("occurred_at", period.start)
+      .lt("occurred_at", endExclusiveISO)
+      .order("id")
+      .limit(1000);
+    return after ? query.gt("id", after) : query;
+  });
+  return rows.sort((a, b) => b.occurred_at.localeCompare(a.occurred_at)) as AnalyticsTransaction[];
 }
 
 async function summarizePeriod(supabase: AuthedClient, period: AnalyticsPeriod) {
@@ -295,7 +292,7 @@ export async function getMonthlyBudgetHealth(
     if (row.kind === "expense")
       spentByCategory.set(
         row.category,
-        (spentByCategory.get(row.category) ?? 0) + Number(row.amount),
+        Math.round(((spentByCategory.get(row.category) ?? 0) + Number(row.amount)) * 100) / 100,
       );
   }
   return budgetHealthFromProgress(
@@ -313,10 +310,11 @@ export async function getMonthlyClose(
 ): Promise<MonthlyClose> {
   const now = options.now ?? new Date();
   const previous = previousPeriod(period);
+  const currentPeriod = summarizePeriod(supabase, period);
   const [current, prior, budgets, commitments] = await Promise.all([
-    summarizePeriod(supabase, period),
+    currentPeriod,
     summarizePeriod(supabase, previous),
-    getMonthlyBudgetHealth(supabase, userId, period),
+    currentPeriod.then(({ rows }) => getMonthlyBudgetHealth(supabase, userId, period, rows)),
     options.commitments ?? listCommitments(supabase),
   ]);
   const recurring = recurringSummaryFromRows(commitments);

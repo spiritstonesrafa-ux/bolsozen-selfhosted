@@ -50,7 +50,7 @@ function query<T>(data: T, calls: string[]) {
       calls.push(`${name}:${args.map(String).join(",")}`);
       return chain;
     };
-  for (const name of ["select", "eq", "order"]) chain[name] = method(name);
+  for (const name of ["select", "eq", "order", "range"]) chain[name] = method(name);
   chain["maybeSingle"] = () => Promise.resolve({ data, error: null });
   chain["then"] = (resolve: (value: unknown) => unknown) =>
     Promise.resolve({ data, error: null }).then(resolve);
@@ -243,4 +243,23 @@ describe("card invoice read model", () => {
     const result = await loadCardInvoice(stub.supabase, cardRow.user_id, request);
     expect(JSON.parse(JSON.stringify(result)) as CardInvoiceReadModel).toEqual(result);
   });
+});
+
+it("opens charges from February and March sharing the first valid due date", async () => {
+  const transactions = ["2026-02-28", "2026-03-30"].map((closing, i) =>
+    transaction({
+      id: String(i),
+      billing_closing_date: closing,
+      billing_due_date: "2026-03-31",
+      amount: i ? 0.1 : 0.2,
+    }),
+  );
+  const stub = supabaseStub({ transactions });
+  const model = await loadCardInvoice(stub.supabase, cardRow.user_id, {
+    cardId: cardRow.id,
+    billingDueDate: "2026-03-31",
+  });
+  expect(model.summary.gross).toBe(0.3);
+  expect(model.cycle.billingClosingDate).toBeNull();
+  expect(model.charges).toHaveLength(2);
 });
