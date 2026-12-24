@@ -2,6 +2,7 @@ import { listCommitments, serializeCommitment } from "./commitments.server";
 import { readAllById } from "./read-pages.server";
 import { z } from "zod";
 import type { AuthedClient } from "@/lib/finance.server";
+import { getLocalDateString } from "./local-date";
 import { monthRange } from "@/lib/finance.server";
 import {
   financialCategorySchema,
@@ -291,7 +292,7 @@ export async function monthTotals(supabase: AuthedClient) {
       .from("transactions")
       .select("id,kind,amount,category", { count: "exact" })
       .gte("occurred_at", range.start)
-      .lte("occurred_at", range.end)
+      .lte("occurred_at", getLocalDateString())
       .order("id")
       .limit(1000);
     return after ? query.gt("id", after) : query;

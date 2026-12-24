@@ -147,7 +147,8 @@ function Dashboard() {
         </div>
       </AppShell>
     );
-  const hasTransactions = data.summary.transactionCount > 0;
+  const hasTransactions =
+    data.summary.transactionCount > 0 || Boolean(data.projection?.scheduled.count);
   return (
     <AppShell
       title={greeting(data.displayName)}
@@ -204,7 +205,7 @@ function Dashboard() {
             {data.isPartial && <TodaySummary today={data.today} money={money} />}
             <MonthlySummary summary={data.summary} isPartial={data.isPartial} money={money} />
             <ProjectionSummary projection={data.projection} money={money} />
-            <MonthlyComparison comparison={data.comparison} isPartial={data.isPartial} />
+            <MonthlyComparison key={activeMonth} data={data} />
             <TopCategories categories={data.topCategories} money={money} />
             {data.recurring.count > 0 ? (
               <RecurringSummary recurring={data.recurring} money={money} />
@@ -651,7 +652,7 @@ function ProjectionSummary({
           </p>
         </div>
         <div>
-          <p className="text-xs font-semibold text-muted-foreground">Resultado após compromissos</p>
+          <p className="text-xs font-semibold text-muted-foreground">Resultado previsto do mês</p>
           <p className="mt-1 text-lg font-semibold tabular-nums">
             {money(projection.resultAfterKnownCommitments)}
           </p>
@@ -663,7 +664,9 @@ function ProjectionSummary({
         </p>
       ) : null}
       <p className="mt-4 text-xs text-muted-foreground">
-        Considera apenas compromissos cadastrados.
+        Lançamentos futuros neste mês · Receitas {money(projection.scheduled.income)} · Despesas{" "}
+        {money(projection.scheduled.expenses)}. O resultado previsto inclui esses valores e os
+        compromissos pendentes.
       </p>
     </section>
   );
@@ -733,18 +736,23 @@ function MonthlySummary({
     </section>
   );
 }
-function MonthlyComparison({
-  comparison,
-  isPartial,
-}: {
-  comparison: DashboardMonthlyViewModel["comparison"];
-  isPartial: boolean;
-}) {
+function MonthlyComparison({ data }: { data: DashboardMonthlyViewModel }) {
+  const [full, setFull] = useState(false);
+  const comparison = full ? data.fullComparison : data.comparison;
   return (
     <section className="zen-card p-5" aria-label="Comparação mensal">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="text-base font-semibold">Comparado a {comparison.previousPeriodLabel}</h2>
-        {isPartial ? <span className="text-xs text-muted-foreground">parcial</span> : null}
+        <h2 className="text-base font-semibold">
+          Comparado a {data.comparison.previousPeriodLabel}{" "}
+          {data.isPartial && !full
+            ? "até o dia " + Number(data.previousThrough.slice(-2))
+            : "inteiro"}
+        </h2>
+        {data.isPartial && (
+          <Button variant="outline" size="sm" aria-pressed={full} onClick={() => setFull(!full)}>
+            {full ? "Mesmo período" : "Mês inteiro"}
+          </Button>
+        )}
       </div>
       <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
         <ChangeItem label="Receitas" change={comparison.income} />

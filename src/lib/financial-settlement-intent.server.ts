@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getPayableInvoices, payableInvoiceSummary } from "./invoice-read-model.server";
-import { readOrderedPages } from "./read-pages.server";
+
 import type { AuthedClient } from "@/lib/finance.server";
 
 import { listCreditCards, type CreditCard } from "@/lib/credit-cards.server";
@@ -9,7 +9,7 @@ import {
   recordCardInvoicePayment,
   type CardInvoicePaymentMode,
 } from "@/lib/card-invoice-payment.server";
-import { findCardsByReference, projectedInvoiceForDueDate } from "@/lib/projected-invoice.server";
+import { findCardsByReference } from "@/lib/projected-invoice.server";
 import { extractFinancialAmounts, hasInvalidMoney } from "@/lib/financial-value-parser.server";
 
 import { isPendingCancellation, CONFIRMATION_TTL_MS } from "@/lib/pending-action-safety";
@@ -262,63 +262,37 @@ function recentSettlementContext(messages: ConversationMessage[]): RecentSettlem
 async function invoiceCandidates(
   supabase: AuthedClient,
   userId: string,
-  card: CreditCard,
+  cards: CreditCard[],
   text: string,
 ): Promise<Candidate[]> {
   const folded = fold(text);
-  const data = await readOrderedPages((start, end) =>
-    supabase
-      .from("transactions")
-      .select("billing_due_date", { count: "exact" })
-      .eq("user_id", userId)
-      .eq("card_id", card.id)
-      .eq("kind", "expense")
-      .eq("payment_method", "credit_card")
-      .not("billing_due_date", "is", null)
-      .order("id")
-      .range(start, end),
-  );
-  const dates = [
-    ...new Set((data ?? []).map((row) => row.billing_due_date).filter(Boolean)),
-  ] as string[];
+  const selected = new Map(cards.map((card) => [card.id, card]));
+  const invoices = await getPayableInvoices(supabase, userId);
   const month = requestedMonth(folded);
   const date = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/.exec(folded);
   const year =
     MONTH_YEAR.exec(folded)?.[1] ?? (date?.[3]?.length === 2 ? "20" + date[3] : date?.[3]);
   const day = requestedDay(folded);
-  const candidates = await Promise.all(
-    dates.map(async (dueDate) => {
-      if (year && dueDate.slice(0, 4) !== year) return null;
-      if (
-        date &&
-        (Number(date[1]) !== Number(dueDate.slice(8, 10)) ||
-          Number(date[2]) !== Number(dueDate.slice(5, 7)))
-      )
-        return null;
-      if (month && Number(dueDate.slice(5, 7)) !== month) return null;
-      if (day && Number(dueDate.slice(8, 10)) !== day) return null;
-      const projected = await projectedInvoiceForDueDate(supabase, userId, card, dueDate);
-      if (projected.amount <= 0) return null;
-      const settlements = await readOrderedPages((start, end) =>
-        supabase
-          .from("card_settlements")
-          .select("amount", { count: "exact" })
-          .eq("user_id", userId)
-          .eq("card_id", card.id)
-          .eq("billing_due_date", dueDate)
-          .order("id")
-          .range(start, end),
-      );
-      const paid =
-        settlements.reduce((sum, row) => sum + Math.round(Number(row.amount) * 100), 0) / 100;
-      return {
-        card,
-        dueDate,
-        summary: deriveCardInvoicePaymentSummary(projected.amount, paid),
-        transactionCount: projected.transactionCount,
-      } satisfies Candidate;
-    }),
-  );
+  const candidates = invoices.map((invoice) => {
+    const card = selected.get(invoice.cardId);
+    if (!card || invoice.grossAmount <= 0) return null;
+    const dueDate = invoice.billingDueDate;
+    if (year && dueDate.slice(0, 4) !== year) return null;
+    if (
+      date &&
+      (Number(date[1]) !== Number(dueDate.slice(8, 10)) ||
+        Number(date[2]) !== Number(dueDate.slice(5, 7)))
+    )
+      return null;
+    if (month && Number(dueDate.slice(5, 7)) !== month) return null;
+    if (day && Number(dueDate.slice(8, 10)) !== day) return null;
+    return {
+      card,
+      dueDate,
+      summary: deriveCardInvoicePaymentSummary(invoice.grossAmount, invoice.paidAmount),
+      transactionCount: invoice.transactionCount,
+    } satisfies Candidate;
+  });
   return candidates.filter((candidate): candidate is Candidate => candidate !== null);
 }
 
@@ -332,7 +306,7 @@ async function resolveCandidates(
   if (recentTarget?.cardId && recentTarget.billingDueDate) {
     const card = cards.find((item) => item.id === recentTarget.cardId);
     if (!card) return { cards: [], candidates: [] };
-    const candidates = await invoiceCandidates(supabase, userId, card, text);
+    const candidates = await invoiceCandidates(supabase, userId, [card], text);
     return {
       cards: [card],
       candidates: candidates.filter(
@@ -360,9 +334,7 @@ async function resolveCandidates(
   )
     return { cards: [], candidates: [] };
   const selected = referenced.length ? referenced : cards;
-  const candidates = (
-    await Promise.all(selected.map((card) => invoiceCandidates(supabase, userId, card, text)))
-  ).flat();
+  const candidates = await invoiceCandidates(supabase, userId, selected, text);
   return { cards: selected, candidates };
 }
 

@@ -1,26 +1,20 @@
 import { findPendingDeleteClarification } from "./zen-delete-clarification";
-import { readAllById } from "./read-pages.server";
+
 import { z } from "zod";
 import type { AuthedClient } from "@/lib/finance.server";
-import { toISODate } from "@/lib/finance.server";
-import { getLocalDateString, localMonthRange, shiftCivilDate } from "@/lib/local-date";
-import { parseNaturalDate, type NaturalDateResult } from "@/lib/date-intent-parser.server";
+
+import { getLocalDateString, shiftCivilDate } from "@/lib/local-date";
+import { parseNaturalDate } from "@/lib/date-intent-parser.server";
 import {
   extractFinancialAmount,
-  extractFinancialAmounts,
   hasInvalidMoney,
-  parseFinancialAmount,
+  normalizeFinancialText,
 } from "@/lib/financial-value-parser.server";
 import {
   createCommitment,
   createInstallmentPurchase,
-  dueToday,
-  frequencyLabel,
-  installmentAmountFor,
-  serializeCommitment,
   nextDueFromDay,
   listCommitments,
-  monthlyEquivalent,
   commitmentInputSchema,
   updateCommitment,
 } from "@/lib/commitments.server";
@@ -28,21 +22,14 @@ import {
   applyTransactionPatch,
   findMaterializedTransactionForCommitment,
   INSTALLMENT_AMOUNT_EDIT_UNSUPPORTED,
-  monthTotals,
   listRecentTransactions,
   transactionPatchSchema,
 } from "@/lib/transaction-edit.server";
 import { resolveTransaction } from "@/lib/financial-transaction-resolver.server";
-import {
-  categoryTotal,
-  expenseCategoryBreakdown,
-  largestExpense,
-  type FinancialQueryPeriod,
-} from "@/lib/financial-query-engine.server";
+
 import {
   findFinancialCategoryInText,
   normalizeFinancialCategory,
-  positiveAmountSchema,
 } from "@/lib/financial-validation";
 import { routeGoalIntent } from "@/lib/financial-goal-intent.server";
 import {
@@ -50,15 +37,9 @@ import {
   routeDeleteIntent,
 } from "@/lib/financial-delete-intent.server";
 import { routeRecurringIntent } from "@/lib/financial-recurring-intent.server";
-import { routeBudgetIntent, type BudgetIntentResult } from "@/lib/financial-budget-intent.server";
-import {
-  routeAnalyticsIntent,
-  type FinancialAnalyticsResult,
-} from "@/lib/financial-analytics-intent.server";
-import {
-  routeProjectionIntent,
-  type ProjectionIntentResult,
-} from "@/lib/financial-projection-intent.server";
+import { routeBudgetIntent } from "@/lib/financial-budget-intent.server";
+import { routeAnalyticsIntent } from "@/lib/financial-analytics-intent.server";
+import { routeProjectionIntent } from "@/lib/financial-projection-intent.server";
 import type { CreditCard } from "@/lib/credit-cards.server";
 import {
   needsPaymentMethodClarification,
@@ -66,429 +47,51 @@ import {
 } from "@/lib/zen-payment-resolution";
 import { createTransaction } from "./transaction-create.server";
 
-import {
-  routeInvoiceIntent,
-  type InvoiceIntentResult,
-} from "@/lib/financial-invoice-intent.server";
+import { routeInvoiceIntent } from "@/lib/financial-invoice-intent.server";
 import {
   routeSettlementIntent,
   type ConversationMessage,
-  type SettlementIntentResult,
 } from "@/lib/financial-settlement-intent.server";
 
-export type FinancialRouterIntent =
-  | "delete_transaction"
-  | "cancel_recurring"
-  | "delete_goal"
-  | "create_expense"
-  | "create_income"
-  | "edit_latest_transaction"
-  | "edit_transaction_amount"
-  | "edit_transaction_category"
-  | "edit_transaction_description"
-  | "edit_transaction_date"
-  | "edit_transaction_payment"
-  | "create_installment"
-  | "create_recurring"
-  | "list_recurring"
-  | "edit_recurring_amount"
-  | "edit_recurring_day"
-  | "pause_recurring"
-  | "resume_recurring"
-  | "query_recurring_monthly_total"
-  | "query_recurring_annual_total"
-  | "query_most_expensive_recurring"
-  | "query_next_recurring_due"
-  | "create_goal"
-  | "set_budget"
-  | "update_budget"
-  | "query_budget"
-  | "query_budget_remaining"
-  | "list_budgets"
-  | "query_most_committed_budget"
-  | "query_exceeded_budgets"
-  | "query_attention_budgets"
-  | "list_goals"
-  | "query_goal_progress"
-  | "query_goal_remaining"
-  | "contribute_goal"
-  | "withdraw_goal"
-  | "edit_goal_target"
-  | "closest_goal"
-  | "complete_goal"
-  | "unsupported_goal_deadline"
-  | "query_installments"
-  | "query_due_today"
-  | "query_week_commitments"
-  | "query_commitment_total"
-  | "query_recurring"
-  | "query_balance"
-  | "query_income"
-  | "query_expense"
-  | "query_category_expense_total"
-  | "query_category_income_total"
-  | "query_largest_expense"
-  | "query_top_expense_category"
-  | "query_expense_category_breakdown"
-  | "query_projection_next_7_days"
-  | "query_projection_next_30_days"
-  | "query_projection_remaining_month"
-  | "query_projection_next_month"
-  | "query_projection_month_end_known"
-  | "query_projection_unsupported"
-  | "query_card_closing"
-  | "query_card_due"
-  | "query_projected_invoice"
-  | "query_projected_card_total"
-  | "query_cards_due_period"
-  | "settle_card_invoice"
-  | "query_card_invoice_payment"
-  | "query_card_invoice_payment_amount"
-  | "query_error"
-  | "date_error";
-
-export type FinancialRouterResult =
-  | {
-      handled: true;
-      intent: FinancialRouterIntent;
-      action: string;
-      response: string;
-      data: {
-        deleteVersion?: string;
-        deletePhrase?: string;
-        deleteDate?: string;
-        id?: string;
-        commitmentId?: string;
-        goalId?: string;
-      };
-      skipLLM: true;
-    }
-  | FinancialAnalyticsResult
-  | BudgetIntentResult
-  | ProjectionIntentResult
-  | InvoiceIntentResult
-  | SettlementIntentResult
-  | { handled: false; skipLLM: false };
-
-const MONEY_PATTERN =
-  /(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais?|rs?)?/gi;
-const MUTATION_WORDS =
-  /\b(gastei|passei|paguei|comprei|recebi|entrou|ganhei|caiu|abastec\w*|coloquei|corrige|corrigir|altera|alterar|verdade|troca|trocar|muda|mudar|renomeia|renomear|parcelad[oa]|parcelas?|todo dia|todo mes|por mes|mensal|mensalmente|semanal|toda semana)\b/i;
-const EXPENSE_WORDS =
-  /\b(gastei|paguei|comprei|compra|remedio|farmacia|medicamento|luz|energia|agua|internet|telefone|uber|onibus|lanche|almoco|mercado|supermercado|alimentacao|lazer|educacao|saude)\b/i;
-const PASS_EXPENSE_CONTEXT =
-  /\b(cart[aã]o|nubank|xp|pix|d[eé]bito|cr[eé]dito|gasolina|combust[ií]vel|etanol|[aá]lcool|diesel|gnv|mercado|supermercado|farm[aá]cia|rem[eé]dio|roupa|lanche|t[eê]nis|tv|mochila|cadeira|celular)\b/i;
-const INCOME_WORDS =
-  /\b(recebi|entrou|ganhei|caiu|salario|salary|payment|pagamento|ordenado|wage|comissao)\b/i;
-const REFERENCE_EDIT_WORDS = /\b(?:foi|era)\s+\d/i;
-const EXPLICIT_NEW_EXPENSE_WORDS = /\b(?:gastei|paguei|comprei|passei|abastec\w*|coloquei)\b/i;
-export const TRANSACTION_EDIT_WORDS =
-  /\b(corrige|corrigir|altera|alterar|troca|trocar|muda|mudar|renomeia|renomear|na verdade|esse gasto foi|essa compra foi|esse lancamento foi)\b/i;
-const INSTALLMENT_PATTERN =
-  /\b(?:em\s*)?(\d{1,3})\s*(?:x|vezes|parcelas?)\s*(?:(?:de|por)\s*)?(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\b/i;
-const INSTALLMENT_TOTAL_PATTERN =
-  /(?:por|de|no valor de)?\s*(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais?|rs?)?\s+(?:em|dividid[oa]\s+em)\s+(\d{1,3})\s*(?:x|vezes|parcelas?)\b/i;
-const INSTALLMENT_PARCELADO_PATTERN =
-  /(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s+parcelad[oa]?\s+em\s+(\d{1,3})\s*(?:x|vezes|parcelas?)?\b/i;
-const INSTALLMENT_COUNT_TOTAL_PATTERN =
-  /\bparcelad[oa]?\s+em\s+(\d{1,3})\s*(?:x|vezes|parcelas?)\s+(?:por|de)\s*(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais?|rs?)?\b/i;
-const INSTALLMENT_COUNT_DE_AMOUNT_PATTERN =
-  /\b(?:vou\s+pagar\s+em|dividi\s+em|ficou\s+em|em)?\s*(\d{1,3})\s+de\s+(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais?|rs?)?\b/i;
-export const RECURRING_MARKER =
-  /\b(?:todo\s+(?:o\s+)?dia\s+\d{1,2}|todo\s+mes|cada\s+mes|mensal(?:mente)?|por\s+mes|semanal|toda\s+semana)\b/i;
-export const RECURRING_DAY_PATTERN = /\b(?:todo\s+(?:o\s+)?dia|(?:no\s+)?dia)\s+(\d{1,2})\b/i;
-const STRUCTURED_RECURRENCE_DESCRIPTION =
-  /\b(?:por\s+m[e\u00ea]s|todo\s+m[e\u00ea]s|todos\s+os\s+meses|mensalmente|mensal|cada\s+m[e\u00ea]s|todo\s+(?:o\s+)?dia\s+\d{1,2}|(?:no\s+)?dia\s+\d{1,2})\b/gi;
-const GOAL_CONTEXT_WORDS = /\b(meta|objetivo|juntar|guardar)\b/i;
-const GOAL_ACTION_WORDS = /\b(crie|criar|quero|juntar|guardar|objetivo|meta)\b/i;
-const GOAL_EXISTING_PATTERN = /\b(?:na|em uma|em minha|nessa)\s+meta\b/i;
-const GOAL_DATE_PATTERN =
-  /\b(?:em|ate|até)\s+(?:o\s+)?(?:janeiro|fevereiro|marco|março|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\b.*$/i;
-
-type ParsedInstallment = { total: number; amount: number; totalAmount: number };
-
-export function parseInstallment(text: string): ParsedInstallment | null {
-  const folded = fold(text);
-  // Prefer the explicit per-installment grammar first. Product numbers can
-  // appear immediately before the financial clause (for example, "PS5 em
-  // 8x de 360"); the total-first grammar must not consume that product digit.
-  const perInstallment = folded.match(INSTALLMENT_PATTERN);
-  const totalFirst = folded.match(INSTALLMENT_TOTAL_PATTERN);
-  const countFirst = folded.match(INSTALLMENT_COUNT_TOTAL_PATTERN);
-  const parcelado = folded.match(INSTALLMENT_PARCELADO_PATTERN);
-  const countDeAmount = folded.match(INSTALLMENT_COUNT_DE_AMOUNT_PATTERN);
-  const explicitPerInstallment =
-    perInstallment && /\b\d{1,3}\s*(?:x|vezes|parcelas?)\s+de\b/i.test(folded)
-      ? perInstallment
-      : null;
-  if (explicitPerInstallment) {
-    const total = Number(explicitPerInstallment[1]);
-    const amount = validAmount(parseFinancialAmount(explicitPerInstallment[2]!));
-    if (!amount || total < 2) return null;
-    return { total, amount, totalAmount: amount * total };
-  }
-  if (countFirst) {
-    const total = Number(countFirst[1]);
-    const totalAmount = validAmount(parseFinancialAmount(countFirst[2]!));
-    if (!totalAmount || total < 2) return null;
-    const amount = validAmount(totalAmount / total);
-    return amount ? { total, amount, totalAmount } : null;
-  }
-  const match = totalFirst ?? parcelado;
-  if (match) {
-    const totalAmount = validAmount(parseFinancialAmount(match[1]!));
-    const total = Number(match[2]);
-    if (!totalAmount || total < 2) return null;
-    const amount = validAmount(totalAmount / total);
-    return amount ? { total, amount, totalAmount } : null;
-  }
-  if (countDeAmount) {
-    const total = Number(countDeAmount[1]);
-    const amount = validAmount(parseFinancialAmount(countDeAmount[2]!));
-    if (!amount || total < 2) return null;
-    return { total, amount, totalAmount: amount * total };
-  }
-  return null;
-}
-
-export function fold(text: string): string {
-  return text
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase();
-}
-
-function amounts(text: string): number[] {
-  return extractFinancialAmounts(text);
-}
-
-function money(value: number): string {
-  return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value);
-}
-
-export function cleanRecurringDescription(
-  text: string,
-  fallback = "Compromisso recorrente",
-): string {
-  const cleaned = text
-    .replace(/\b(?:pago|pagar|pagando)\s+(?:a|o|as|os)\s+/giu, "pago ")
-    .replace(
-      /\b(?:crie|criar|cria|cadastre|cadastrar)\s+(?:uma\s+)?recorr(?:ência|encia)\s+(?:mensal\s+)?(?:de\s+)?/giu,
-      " ",
-    )
-    .replace(/\b(?:todo\s+(?:o\s+)?dia|(?:no\s+)?dia)\s+\d{1,2}\b/giu, " ")
-    .replace(/\b(?:todo|cada)\s+(?:o\s+)?m[eê]s\b/giu, " ")
-    .replace(/\b(?:mensal(?:mente)?|semanal|toda\s+semana)\b/giu, " ")
-    .replace(/\b(?:eu\s+)?(?:pago|pagar|pagando|tenho|quero)\b/giu, " ")
-    .replace(MONEY_PATTERN, " ")
-    .replace(/\b(?:reais?|rs?)\b/giu, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^(?:uma|um)\s+/i, "")
-    .replace(/\bassinatura\s+(?:de|da|do)\s+/i, "")
-    .replace(/^(?:(?:uma|um)\s+)?(?:para|pra|de|do|da|no|na|em)\s+/i, "")
-    .replace(/\s+(?:de|da|do)$/i, "")
-    .replace(/\s+(?:todo|cada)$/i, "")
-    .replace(/^[,.;:-]+|[,.;:-]+$/g, "")
-    .trim();
-  const result = (cleaned || fallback).slice(0, 120);
-  return /^[a-záàâãéêíóôõúç][^A-Z]/.test(result)
-    ? result.charAt(0).toUpperCase() + result.slice(1)
-    : result;
-}
-
-export function cleanDescription(text: string, fallback: string, dateExpression?: string): string {
-  const recurring =
-    /\b(?:recorr[eê]ncia|recorrente|assinatura|todo\s+(?:o\s+)?dia|todo\s+m[eê]s|mensal(?:mente)?)\b/i.test(
-      text,
-    );
-  if (recurring) return cleanRecurringDescription(text, fallback);
-  const withoutDate = dateExpression ? text.replace(dateExpression, " ") : text;
-  const cleaned = withoutDate
-    .replace(STRUCTURED_RECURRENCE_DESCRIPTION, " ")
-    .replace(
-      /\b(gastei|passei|abasteci|abastecer|paguei|comprei|recebi|entrou|ganhei|caiu|de|do|da|no|na|em|meu|minha|uma|um|por|reais?|real)\b/gi,
-      " ",
-    )
-    .replace(MONEY_PATTERN, " ")
-    .replace(/\b(hoje|ontem|amanha|amanh\u00e3)\b/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^[,.;:-]+|[,.;:-]+$/g, "");
-  return (cleaned || fallback).slice(0, 120);
-}
-
-export function cleanInstallmentDescription(text: string, fallback = "Compra parcelada"): string {
-  let cleaned = text
-    .replace(/\b(?:comprei|compramos|adquiri|adquirimos)\b/iu, " ")
-    .replace(/^\s+(?:uma|um|o|a)\s+/iu, " ");
-
-  // Remove only the financial tail beginning at the installment marker. This
-  // deliberately leaves semantic product numbers such as "3D", "75" and
-  // "Windows 11" untouched.
-  cleaned = cleaned.replace(/\s+(?:em\s+)?\d{1,3}\s*(?:x|vezes|parcelas?)\b.*$/iu, " ");
-  cleaned = cleaned
-    .replace(/[,;]?\s+(?:foi|era)\s+(?:r\$\s*)?\d[\d.,]*(?:\s*(?:reais?|rs?))?\s*$/iu, " ")
-    .replace(/[,;:]\s*(?:r\$\s*)?\d[\d.,]*(?:\s*(?:reais?|rs?))?\s*$/iu, " ")
-    .replace(/\s+(?:por|de)\s+(?:r\$\s*)?\d[\d.,]*\s*$/iu, " ")
-    .replace(/\s+(?:no|na|em|com)\s+(?:cart[aã]o\s+)?[\p{L}\d][\p{L}\d -]*$/iu, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^[,.;:-]+|[,.;:-]+$/g, "");
-
-  if (!cleaned) return fallback;
-  if (!(cleaned.length > 1 && /[a-z]/.test(cleaned[0]!) && /[A-Z]/.test(cleaned[1]!))) {
-    cleaned = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-  }
-  return cleaned
-    .split(" ")
-    .map((word) =>
-      /^[A-ZÁÀÂÃÉÊÍÓÔÕÚÇ]{4,}$/.test(word) ? word.charAt(0) + word.slice(1).toLowerCase() : word,
-    )
-    .join(" ")
-    .slice(0, 120);
-}
-export function categoryFor(text: string, income: boolean): string {
-  const normalized = fold(text);
-  if (income && /\b(salario|salary|payment|pagamento|ordenado|wage)\b/.test(normalized)) {
-    return "Sal\u00e1rio";
-  }
-  if (/mercado|supermercado|grocer|market/.test(normalized)) return "Mercado";
-  if (/alimentacao|almoco|lanche|restaurante|pizza|hamburguer|jantar|padaria|food/.test(normalized))
-    return "Alimenta\u00e7\u00e3o";
-  if (/remedio|farmacia|medicamento/.test(normalized)) return "Sa\u00fade";
-  if (/lazer/.test(normalized)) return "Lazer";
-  if (/educacao/.test(normalized)) return "Educa\u00e7\u00e3o";
-  if (
-    /combustivel|gasolina|etanol|alcool|diesel|\bgnv\b|abastec|\bposto\b/.test(normalized) &&
-    !/agua|comida|lanche|almoco|jantar|refeicao|estacionamento/.test(normalized)
-  )
-    return "Combust\u00edvel";
-  if (/uber|gasolina|onibus|transporte/.test(normalized)) return "Transporte";
-  if (/netflix|chatgpt|assinatura|subscription/.test(normalized)) return "Assinaturas";
-  if (/luz|energia|agua|internet|telefone|conta/.test(normalized)) return "Moradia";
-  return "Outros";
-}
-
-function isRecurringCreateSignal(folded: string): boolean {
-  return (
-    (/\b(?:crie|criar|pago|pagar|assinei)\b/.test(folded) &&
-      /\b(?:recorrencia|recorrente|assinatura|assinar)\b/.test(folded)) ||
-    /\b(?:todo\s+mes|todo\s+dia|mensal(?:mente)?)\b/.test(folded)
-  );
-}
-function validAmount(value: number): number | null {
-  const parsed = positiveAmountSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
-export function isDeterministicExpenseText(text: string): boolean {
-  const folded = fold(text);
-  const fuelAction =
-    /\babastec\w*\b/.test(folded) ||
-    (/\bcoloquei\b/.test(folded) &&
-      /\b(gasolina|etanol|alcool|diesel|gnv|combustivel|abastec\w*)\b/.test(folded));
-  const passAction = /\bpassei\b/.test(folded) && PASS_EXPENSE_CONTEXT.test(folded);
-  return EXPENSE_WORDS.test(folded) || fuelAction || passAction;
-}
-
-export function editAmount(parsed: number[], folded: string): { next?: number; previous?: number } {
-  if (!parsed.length) return {};
-  if (parsed.length === 1) {
-    const next = validAmount(parsed[0]!);
-    return next === null ? {} : { next };
-  }
-  if (/\bfoi\s+\d+[.,]?\d*.*\bnao\s+\d+[.,]?\d*/.test(folded)) {
-    const next = validAmount(parsed[0]!);
-    const previous = validAmount(parsed[1]!);
-    return next !== null && previous !== null ? { next, previous } : {};
-  }
-  const next = validAmount(parsed[parsed.length - 1]!);
-  const previous = validAmount(parsed[0]!);
-  if (/\b(?:foi|fica|ficou|para)\b/.test(folded))
-    return next !== null && previous !== null ? { next, previous } : {};
-  return next === null ? {} : { next };
-}
-
-export function editDescription(text: string): string | undefined {
-  const generic = text.match(/\bpara\s+(.+)$/i);
-  if (generic?.[1] && /descri|renomeia/i.test(fold(text)))
-    return generic[1]
-      .trim()
-      .replace(/[.!?]+$/, "")
-      .slice(0, 120);
-  const match = text.match(/\b(?:descri[^\s]*|renomeia(?:r)?)\s+para\s+(.+)$/iu);
-  if (match?.[1])
-    return match[1]
-      .trim()
-      .replace(/[.!?]+$/, "")
-      .slice(0, 120);
-  const conversational = text.match(/\besse\s+(?:gasto|lan[cç]amento)\s+foi\s+(.+)$/i);
-  if (
-    conversational?.[1] &&
-    /\b(?:hoje|ontem|amanh[aã]|dia\s+\d+|\d{1,2}[/-]\d{1,2})\b/i.test(conversational[1])
-  )
-    return undefined;
-  if (conversational?.[1] && /\bfoi\s+de\b/i.test(text)) return undefined;
-  if (conversational?.[1])
-    return conversational[1]
-      .trim()
-      .replace(/[.!?]+$/, "")
-      .slice(0, 120);
-  return undefined;
-}
-
-export function editTerm(text: string, category?: string): string | undefined {
-  if (category) return undefined;
-  const match = fold(text).match(
-    /\b(?:gasto|despesa|compra|receita)\s+(?:de\s+|da\s+|do\s+)?([a-z0-9]+(?:\s+[a-z0-9]+){0,2})/i,
-  );
-  const term = match?.[1]
-    ?.trim()
-    .replace(
-      /\b(?:ontem|hoje|amanha|amanhã|este mês|mês passado|esta semana|semana passada)\b.*$/i,
-      "",
-    )
-    .replace(/\bde\s*$/i, "")
-    .trim();
-  if (!term || /^(ontem|hoje|esse|minha|meu)$/i.test(term)) return undefined;
-  return term;
-}
-
-function goalTitle(text: string): string | null {
-  const title = text
-    .replace(/^\s*(?:quero\s+(?:juntar|guardar)|crie|criar|quero|juntar|guardar)\b/iu, " ")
-    .replace(/^\s*(?:uma|um)\s+/iu, " ")
-    .replace(/\b(?:uma\s+)?meta\b/iu, " ")
-    .replace(/\b(?:objetivo)\b/iu, " ")
-    .replace(MONEY_PATTERN, " ")
-    .replace(
-      /\b(hoje|ontem|amanha|amanhã|mensalmente|mensal|por mes|por mês|todo mes|todo mês)\b/gi,
-      " ",
-    )
-    .replace(/\b(?:de|por)\s*$/iu, " ")
-    .replace(GOAL_DATE_PATTERN, " ")
-    .replace(/^\s*(?:de|para|pra)\s+/iu, " ")
-    .replace(/^\s*(?:um|uma)\s+/iu, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^[,.;:-]+|[,.;:-]+$/g, "");
-  return title ? title.slice(0, 80) : null;
-}
-
-const goalInputSchema = z.object({
-  title: z.string().trim().min(1).max(80),
-  target_amount: positiveAmountSchema,
-});
-
-function directResult(
-  intent: FinancialRouterIntent,
-  action: string,
-  response: string,
-  data: { id?: string; commitmentId?: string; goalId?: string } = {},
-): FinancialRouterResult {
-  return { handled: true, intent, action, response, data, skipLLM: true };
-}
+import {
+  type FinancialRouterIntent,
+  type FinancialRouterResult,
+  MUTATION_WORDS,
+  EXPENSE_WORDS,
+  INCOME_WORDS,
+  REFERENCE_EDIT_WORDS,
+  EXPLICIT_NEW_EXPENSE_WORDS,
+  TRANSACTION_EDIT_WORDS,
+  INSTALLMENT_PATTERN,
+  RECURRING_MARKER,
+  RECURRING_DAY_PATTERN,
+  GOAL_CONTEXT_WORDS,
+  GOAL_ACTION_WORDS,
+  GOAL_EXISTING_PATTERN,
+  parseInstallment,
+  fold,
+  amounts,
+  money,
+  cleanRecurringDescription,
+  cleanDescription,
+  cleanInstallmentDescription,
+  categoryFor,
+  isRecurringCreateSignal,
+  validAmount,
+  isDeterministicExpenseText,
+  editAmount,
+  editDescription,
+  editTerm,
+  goalTitle,
+  goalInputSchema,
+  directResult,
+} from "./financial-router-text.server";
+import {
+  periodTotals,
+  isUnsupportedInstallmentConversion,
+  formatQueryDate,
+  routeQuery,
+} from "./financial-query-router.server";
 
 type PaymentResolutionOptions = { resolveContrast?: boolean };
 
@@ -623,445 +226,6 @@ async function createCommitmentOnce(
   return { ok: true, duplicate: false, compromissoId: result.compromisso.id };
 }
 
-function addDays(iso: string, days: number): string {
-  return shiftCivilDate(iso, days);
-}
-
-function installmentTerm(folded: string): string | undefined {
-  const match = folded.match(/\b(?:do|da|de)\s+([a-z0-9][a-z0-9 -]{1,40}?)(?:\?|$)/i);
-  const term = match?.[1]
-    ?.trim()
-    .replace(
-      /\b(?:ontem|hoje|amanha|amanhã|este mês|mês passado|esta semana|semana passada)\b.*$/i,
-      "",
-    )
-    .replace(/\bde\s*$/i, "")
-    .trim();
-  if (!term || /^(mes|parcelamento|parcelamentos|parcelas?)$/i.test(term)) return undefined;
-  return term;
-}
-
-function installmentText(row: {
-  descricao: string;
-  parcela_atual: number;
-  total_parcelas: number;
-  valor_parcela: number;
-  parcelas_restantes: number;
-  valor_restante: number;
-  proxima?: string | null;
-}): string {
-  const next = row.proxima ? ", pr\u00f3xima cobran\u00e7a " + row.proxima : "";
-  return (
-    row.descricao +
-    ", parcela " +
-    row.parcela_atual +
-    " de " +
-    row.total_parcelas +
-    ", " +
-    money(row.valor_parcela) +
-    (row.parcelas_restantes === 1
-      ? " nesta parcela. Ainda falta "
-      : " nesta parcela. Ainda faltam ") +
-    row.parcelas_restantes +
-    (row.parcelas_restantes === 1 ? " parcela, totalizando " : " parcelas, totalizando ") +
-    money(row.valor_restante) +
-    next
-  );
-}
-
-async function periodTotals(
-  supabase: AuthedClient,
-  period: { start: string; end: string },
-  payment?: string,
-  category?: string,
-): Promise<{ income: number; expense: number; balance: number }> {
-  const all = await readAllById((after) => {
-    const q = supabase
-      .from("transactions")
-      .select("id, kind, amount, category, payment_method", { count: "exact" })
-      .gte("occurred_at", period.start)
-      .lte("occurred_at", period.end)
-      .order("id")
-      .limit(1000);
-    return after ? q.gt("id", after) : q;
-  });
-  const rows = all.filter(
-    (r) => (!payment || r.payment_method === payment) && (!category || r.category === category),
-  );
-  const income = rows
-    .filter((row) => row.kind === "income")
-    .reduce((sum, row) => sum + Number(row.amount), 0);
-  const expense = rows
-    .filter((row) => row.kind === "expense")
-    .reduce((sum, row) => sum + Number(row.amount), 0);
-  return { income, expense, balance: income - expense };
-}
-function queryPeriod(dateIntent: NaturalDateResult): FinancialQueryPeriod {
-  if (dateIntent.kind === "period") return dateIntent.period;
-  if (dateIntent.kind === "point") {
-    return { start: dateIntent.date, end: dateIntent.date, label: dateIntent.expression };
-  }
-  return { ...localMonthRange(), label: "este mês" };
-}
-
-function queryLabel(period: FinancialQueryPeriod): string {
-  return period.label
-    .replace("este mÃªs", "este mês")
-    .replace("mÃªs passado", "mês passado")
-    .replace("esta semana", "esta semana");
-}
-
-export function queryCategoryCandidate(folded: string): string | undefined {
-  const candidate = folded
-    .match(
-      /\b(?:com|de|em)\s+([a-z0-9]+(?:\s+[a-z0-9]+){0,2}?)(?=\s+(?:este|essa|esse|m[eê]s|semana|hoje|ontem|julho|agosto|setembro|outubro|novembro|dezembro|janeiro|fevereiro|marco|abril|maio|junho)|[?!.,]|$)/i,
-    )?.[1]
-    ?.trim();
-  if (
-    candidate &&
-    /^(?:\d{1,3}\s*x|\d{1,3}\s*(?:vezes|parcelas?)|(?:uma?|duas?|dois|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze)\s+(?:vezes|parcelas?))$/i.test(
-      candidate,
-    )
-  ) {
-    return undefined;
-  }
-  return candidate;
-}
-
-function isUnsupportedInstallmentConversion(folded: string): boolean {
-  return (
-    /\b(?:gasto|compra|lancamento)\b.*\b(?:foi|era)\s+parcelad[oa]\b/.test(folded) &&
-    /\b(?:\d{1,3}\s*(?:x|vezes|parcelas?)|(?:uma?|duas?|dois|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze)\s+(?:vezes|parcelas?))\b/.test(
-      folded,
-    )
-  );
-}
-
-export function isFinancialQuery(folded: string): boolean {
-  return /\b(quanto|qual|quais|meus|minha|onde|categoria|total|gastos?|despesas?|receitas?)\b/.test(
-    folded,
-  );
-}
-
-function formatQueryDate(value: string): string {
-  return new Intl.DateTimeFormat("pt-BR", { timeZone: "UTC" }).format(
-    new Date(value + "T12:00:00Z"),
-  );
-}
-async function routeQuery(
-  folded: string,
-  supabase: AuthedClient,
-  dateIntent: NaturalDateResult,
-): Promise<FinancialRouterResult | null> {
-  const period = queryPeriod(dateIntent);
-  const label = queryLabel(period);
-  const querySignal = isFinancialQuery(folded);
-  const category = findFinancialCategoryInText(folded);
-  const incomeQuery = /\b(recebi|entrou|receita|receitas|ganhei)\b/.test(folded);
-  const expenseQuery = /\b(gastei|gasto|gastos|despesa|despesas|saiu)\b/.test(folded);
-
-  if (querySignal && category && (incomeQuery || expenseQuery)) {
-    const result = await categoryTotal(
-      supabase,
-      period,
-      incomeQuery && !expenseQuery ? "income" : "expense",
-      category,
-    );
-    const kindLabel = incomeQuery && !expenseQuery ? "recebeu" : "gastou";
-    const noun = incomeQuery && !expenseQuery ? "de" : "com";
-    const intent =
-      incomeQuery && !expenseQuery ? "query_category_income_total" : "query_category_expense_total";
-    return directResult(
-      intent,
-      "query",
-      result.count
-        ? `Você ${kindLabel} ${money(result.total)} ${noun} ${category} em ${label} em ${result.count} lançamento${result.count === 1 ? "" : "s"}.`
-        : `Você não teve ${incomeQuery && !expenseQuery ? "receitas" : "gastos"} de ${category} em ${label}.`,
-    );
-  }
-
-  if (querySignal && (expenseQuery || incomeQuery) && !category) {
-    const candidate = queryCategoryCandidate(folded);
-    if (candidate === "isso" || candidate === "aquilo") {
-      return directResult("query_error", "ambiguous", "Qual categoria você quer consultar?");
-    }
-    const topCategoriesQuery =
-      /\b(?:\d+|tres|três|cinco|maiores?|top)\b.*\bcategorias?\b/.test(folded) ||
-      /\bcategorias?\b.*\b(?:mais|maiores?|pesou|consumiram)\b/.test(folded);
-    if (
-      candidate &&
-      !topCategoriesQuery &&
-      !/recorrencia|assinatura|compromisso|parcelamento/.test(candidate)
-    ) {
-      return directResult(
-        "query_error",
-        "unknown_category",
-        `Não reconheci a categoria '${candidate}'. Posso consultar Mercado, Alimentação, Transporte ou Salário.`,
-      );
-    }
-  }
-
-  if (
-    querySignal &&
-    !/\b(?:\d+|tres|três|cinco|maiores?|top)\b.*\bcategorias?\b/.test(folded) &&
-    /\b(maior|maiores)\b.*\b(gasto|despesa)\b/.test(folded)
-  ) {
-    const result = await largestExpense(supabase, period);
-    if (!result.row) {
-      return directResult("query_largest_expense", "query", `Você não teve despesas em ${label}.`);
-    }
-    const description = result.row.description?.trim();
-    return directResult(
-      "query_largest_expense",
-      "query",
-      `Seu maior gasto em ${label} foi ${money(Number(result.row.amount))} em ${result.row.category}${description ? ` (${description})` : ""}, em ${formatQueryDate(result.row.occurred_at)}.`,
-    );
-  }
-
-  if (
-    querySignal &&
-    (/\b(qual|onde)\b.*\b(categoria|gastei|gasto)\b/.test(folded) ||
-      /\bmaior categoria\b|\bcategoria que mais pesou\b/.test(folded))
-  ) {
-    const result = await expenseCategoryBreakdown(supabase, period);
-    if (!result.categories.length) {
-      return directResult(
-        "query_top_expense_category",
-        "query",
-        `Você não teve despesas em ${label}.`,
-      );
-    }
-    const top = result.categories[0]!;
-    return directResult(
-      "query_top_expense_category",
-      "query",
-      `Sua maior categoria de gastos em ${label} foi ${top.category}, com ${money(top.total)}.`,
-    );
-  }
-
-  if (querySignal && /\b(gastei|gastos?|despesas?)\b.*\bpor\s+categoria\b/.test(folded)) {
-    const result = await expenseCategoryBreakdown(supabase, period);
-    if (!result.categories.length) {
-      return directResult(
-        "query_expense_category_breakdown",
-        "query",
-        `Você não teve despesas em ${label}.`,
-      );
-    }
-    const lines = result.categories
-      .map((item, index) => `${index + 1}. ${item.category} — ${money(item.total)}`)
-      .join("; ");
-    return directResult(
-      "query_expense_category_breakdown",
-      "query",
-      `Em ${label}: ${lines}. Total: ${money(result.total)}.`,
-    );
-  }
-
-  if (
-    /\b(tenho|quais|quantas|quanto)\b.*\b(parcelamento|parcelamentos|parcela|parcelas|falta|faltam)\b/.test(
-      folded,
-    )
-  ) {
-    const term = installmentTerm(folded);
-    const commitments = (await listCommitments(supabase, { term })).filter(
-      (row) => row.commitment_type === "installment",
-    );
-    if (!commitments.length) {
-      return directResult(
-        "query_installments",
-        "query",
-        term
-          ? "N\u00e3o encontrei parcelamentos ativos relacionados a " + term + "."
-          : "Voc\u00ea n\u00e3o tem parcelamentos ativos cadastrados.",
-      );
-    }
-    const formatted = commitments.map((row) => {
-      const total = row.installment_total ?? 0;
-      const current = row.installment_current ?? 1;
-      const serialized = serializeCommitment(row);
-      return installmentText({
-        descricao: row.description,
-        parcela_atual: current,
-        total_parcelas: total,
-        valor_parcela: serialized.valor,
-        parcelas_restantes: serialized.parcelas_restantes ?? 0,
-        valor_restante: serialized.valor_restante ?? 0,
-        proxima: row.next_charge_at,
-      });
-    });
-    return directResult(
-      "query_installments",
-      "query",
-      "Voc\u00ea tem " +
-        formatted.length +
-        " parcelamento" +
-        (formatted.length === 1 ? "" : "s") +
-        " ativo" +
-        (formatted.length === 1 ? "" : "s") +
-        ": " +
-        formatted.join("; ") +
-        ".",
-    );
-  }
-
-  if (/\b(venc|vence|vencendo)\b.*\bhoje\b/.test(folded)) {
-    const rows = await dueToday(supabase);
-    return directResult(
-      "query_due_today",
-      "query",
-      rows.length
-        ? "Hoje vencem: " +
-            rows
-              .map((row) => row.description + ", " + money(installmentAmountFor(row)))
-              .join("; ") +
-            "."
-        : "Hoje n\u00e3o h\u00e1 compromissos vencendo.",
-    );
-  }
-
-  if (/\b(compromet\w*|compromisso\w*)\b.*\bmes\b/.test(folded)) {
-    const rows = (await listCommitments(supabase)).filter(
-      (row) => row.transaction_kind === "expense",
-    );
-    const total = rows.reduce((sum, row) => sum + monthlyEquivalent(row), 0);
-    const details = rows
-      .map((row) => row.description + " " + money(monthlyEquivalent(row)))
-      .join("; ");
-    return directResult(
-      "query_commitment_total",
-      "query",
-      rows.length
-        ? "Seu comprometimento mensal atual \u00e9 de " + money(total) + ": " + details + "."
-        : "Voc\u00ea n\u00e3o tem compromissos financeiros ativos neste m\u00eas.",
-    );
-  }
-
-  if (
-    /\b(recorrencia|recorrencias|assinatura|assinaturas)\b/.test(folded) &&
-    !isRecurringCreateSignal(folded)
-  ) {
-    const rows = (await listCommitments(supabase)).filter(
-      (row) => row.commitment_type === "recurring",
-    );
-    return directResult(
-      "query_recurring",
-      "query",
-      rows.length
-        ? "Voc\u00ea tem " +
-            rows.length +
-            " recorr\u00eancia" +
-            (rows.length === 1 ? "" : "s") +
-            " cadastrada" +
-            (rows.length === 1 ? "" : "s") +
-            ": " +
-            rows
-              .map(
-                (row) =>
-                  row.description +
-                  ", " +
-                  money(installmentAmountFor(row)) +
-                  " (" +
-                  frequencyLabel(row) +
-                  ")",
-              )
-              .join("; ") +
-            "."
-        : "Voc\u00ea n\u00e3o tem recorr\u00eancias ou assinaturas cadastradas.",
-    );
-  }
-
-  if (/\b(compromisso|compromissos)\b.*\b(semana|dias?)\b/.test(folded)) {
-    const today = getLocalDateString();
-    const end = addDays(today, 7);
-    const rows = (await listCommitments(supabase)).filter(
-      (row) => !!row.next_charge_at && row.next_charge_at >= today && row.next_charge_at <= end,
-    );
-    return directResult(
-      "query_week_commitments",
-      "query",
-      rows.length
-        ? "Nesta semana vencem: " +
-            rows
-              .map(
-                (row) =>
-                  row.description +
-                  ", " +
-                  money(installmentAmountFor(row)) +
-                  " em " +
-                  row.next_charge_at,
-              )
-              .join("; ") +
-            "."
-        : "N\u00e3o h\u00e1 compromissos vencendo nos pr\u00f3ximos 7 dias.",
-    );
-  }
-
-  const periodQuery =
-    /\b(quanto|qual)\b.*\b(gastei|saiu|entrou|saldo|despesas?|receitas?)\b/.test(folded) &&
-    dateIntent.kind === "period";
-  if (periodQuery && dateIntent.kind === "period") {
-    const totals = await periodTotals(supabase, dateIntent.period);
-    if (/\bsaldo\b/.test(folded)) {
-      return directResult(
-        "query_balance",
-        "query",
-        "No período de " +
-          dateIntent.period.label +
-          ", entraram " +
-          money(totals.income) +
-          " e saíram " +
-          money(totals.expense) +
-          ". Seu saldo foi " +
-          money(totals.balance) +
-          ".",
-      );
-    }
-    if (/\b(entrou|receita|receitas)\b/.test(folded)) {
-      return directResult(
-        "query_income",
-        "query",
-        "Entraram " + money(totals.income) + " no período de " + dateIntent.period.label + ".",
-      );
-    }
-    return directResult(
-      "query_expense",
-      "query",
-      "Você gastou " + money(totals.expense) + " no período de " + dateIntent.period.label + ".",
-    );
-  }
-  if (/\b(saldo|entrou|saiu|receita|receitas|despesa|despesas)\b.*\bmes\b/.test(folded)) {
-    const totals = await monthTotals(supabase);
-    if (/\bsaldo\b/.test(folded)) {
-      return directResult(
-        "query_balance",
-        "query",
-        "Neste m\u00eas entraram " +
-          money(totals.income) +
-          " e sa\u00edram " +
-          money(totals.expense) +
-          ". Seu saldo do m\u00eas \u00e9 " +
-          money(totals.balance) +
-          ".",
-      );
-    }
-    if (/\b(entrou|receita|receitas)\b/.test(folded)) {
-      return directResult(
-        "query_income",
-        "query",
-        "Neste m\u00eas entraram " + money(totals.income) + ".",
-      );
-    }
-    return directResult(
-      "query_expense",
-      "query",
-      "Neste m\u00eas sa\u00edram " + money(totals.expense) + ".",
-    );
-  }
-
-  return null;
-}
-
 export async function routeFinancialIntent({
   text,
   supabase,
@@ -1079,7 +243,7 @@ export async function routeFinancialIntent({
 }): Promise<FinancialRouterResult> {
   const confirmation = /\s+confirmo nova compra[.!]?$/iu;
   const confirmed = confirmation.test(text.trim());
-  const normalized = text
+  const normalized = normalizeFinancialText(text)
     .trim()
     .replace(confirmation, "")
     .replace(
@@ -1101,7 +265,7 @@ export async function routeFinancialIntent({
       "Não alterei nada. Se quiser corrigir um lançamento, informe qual e o valor correto.",
     );
   }
-  if (hasInvalidMoney(normalized))
+  if (hasInvalidMoney(text))
     return directResult(
       "query_error",
       "ambiguous",
@@ -2026,6 +1190,12 @@ export async function routeFinancialIntent({
     );
   }
 
+  if (parsedAmounts.length > 1)
+    return directResult(
+      "query_error",
+      "ambiguous",
+      "Encontrei mais de um valor. Qual quantia devo registrar?",
+    );
   if (parsedAmounts.length !== 1) return { handled: false, skipLLM: false };
   const income = INCOME_WORDS.test(folded) && !EXPENSE_WORDS.test(folded);
   const expense = isDeterministicExpenseText(normalized);
@@ -2109,3 +1279,22 @@ export async function routeFinancialIntent({
     { id: result.id },
   );
 }
+
+export {
+  type FinancialRouterIntent,
+  type FinancialRouterResult,
+  TRANSACTION_EDIT_WORDS,
+  RECURRING_MARKER,
+  RECURRING_DAY_PATTERN,
+  parseInstallment,
+  fold,
+  cleanRecurringDescription,
+  cleanDescription,
+  cleanInstallmentDescription,
+  categoryFor,
+  isDeterministicExpenseText,
+  editAmount,
+  editDescription,
+  editTerm,
+} from "./financial-router-text.server";
+export { queryCategoryCandidate, isFinancialQuery } from "./financial-query-router.server";

@@ -1,3 +1,4 @@
+import { restoreFinancialBackup } from "./backup.server";
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { getLocalDateString, shiftCivilDate } from "@/lib/local-date";
@@ -306,6 +307,15 @@ export const getChatHistory = createServerFn({ method: "GET" })
     );
   });
 
+export const restoreBackup = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: unknown) =>
+    z.object({ raw: z.string().min(1), revision: z.string().min(1).optional() }).parse(input),
+  )
+  .handler(async ({ context, data }) =>
+    restoreFinancialBackup(context.supabase, context.userId, data.raw, data.revision),
+  );
+
 export const exportBackup = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
@@ -375,6 +385,8 @@ export const exportBackup = createServerFn({ method: "GET" })
     if (before !== (await revision(context.supabase)))
       throw new Error("Os dados mudaram durante a exportação. Tente novamente.");
     return {
+      version: 1,
+      owner_id: context.userId,
       counts: {
         transactions: transactions.length,
         goals: goals.length,

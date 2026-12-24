@@ -1,5 +1,5 @@
 import type { AuthedClient } from "@/lib/finance.server";
-import { getMonthlyFinancialSummary } from "@/lib/financial-analytics-engine.server";
+import { getMonthlyActivity } from "@/lib/financial-analytics-engine.server";
 import {
   advanceDate,
   installmentAmountFor,
@@ -46,6 +46,7 @@ export type FinancialProjectionSummary = {
   remainingCurrentMonth: KnownProjectionWindow;
   nextMonth: KnownProjectionWindow;
   monthEndKnownProjection: {
+    scheduledBalance: number;
     currentMonthResult: number;
     knownRemainingExpenses: number;
     resultAfterKnownCommitments: number;
@@ -60,6 +61,8 @@ type ProjectionOptions = {
   timeZone?: string;
   currentMonthResult?: number;
   commitments?: CommitmentRow[];
+  recordedCharges?: string[];
+  scheduledBalance?: number;
 };
 
 type CivilWindow = { startDate: string; endDate: string };
@@ -155,10 +158,15 @@ function projectCommitment(
   return guard < 400;
 }
 
-function projectWindow(rows: CommitmentRow[], range: CivilWindow): KnownProjectionWindow {
+function projectWindow(
+  rows: CommitmentRow[],
+  range: CivilWindow,
+  recorded: Set<string>,
+): KnownProjectionWindow {
   const window = emptyWindow(range);
   let skippedCommitments = 0;
   for (const row of rows) if (!projectCommitment(row, range, window)) skippedCommitments += 1;
+  window.items = window.items.filter((item) => !recorded.has(item.commitmentId + "/" + item.date));
   return finalizeWindow(window);
 }
 
@@ -196,10 +204,11 @@ export function buildKnownProjection(
       !Number.isFinite(Number(row.amount)) ||
       Number(row.amount) <= 0,
   ).length;
-  const next7Days = projectWindow(usableRows, windows.next7Days);
-  const next30Days = projectWindow(usableRows, windows.next30Days);
-  const remainingCurrentMonth = projectWindow(usableRows, windows.remainingCurrentMonth);
-  const nextMonth = projectWindow(usableRows, windows.nextMonth);
+  const recorded = new Set(options.recordedCharges);
+  const next7Days = projectWindow(usableRows, windows.next7Days, recorded);
+  const next30Days = projectWindow(usableRows, windows.next30Days, recorded);
+  const remainingCurrentMonth = projectWindow(usableRows, windows.remainingCurrentMonth, recorded);
+  const nextMonth = projectWindow(usableRows, windows.nextMonth, recorded);
   return {
     confidence: "KNOWN",
     includesOnlyKnownCommitments: true,
@@ -210,10 +219,14 @@ export function buildKnownProjection(
     remainingCurrentMonth,
     nextMonth,
     monthEndKnownProjection: {
+      scheduledBalance: options.scheduledBalance ?? 0,
       currentMonthResult,
       knownRemainingExpenses: remainingCurrentMonth.total,
       resultAfterKnownCommitments:
-        Math.round((currentMonthResult - remainingCurrentMonth.total) * 100) / 100,
+        Math.round(
+          (currentMonthResult + (options.scheduledBalance ?? 0) - remainingCurrentMonth.total) *
+            100,
+        ) / 100,
     },
     diagnostics: { skippedCommitments },
   };
@@ -229,10 +242,16 @@ export async function getFinancialProjection(
   const period = localMonthRange(now, timeZone);
   const [rows, currentMonthResult] = await Promise.all([
     options.commitments ?? listCommitments(supabase),
-    options.currentMonthResult ?? getMonthlyFinancialSummary(supabase, period),
+    options.currentMonthResult ?? getMonthlyActivity(supabase, period, now),
   ]);
   void userId;
-  const currentBalance =
-    typeof currentMonthResult === "number" ? currentMonthResult : currentMonthResult.balance;
-  return buildKnownProjection(rows, currentBalance, { ...options, now, timeZone });
+  if (typeof currentMonthResult === "number")
+    return buildKnownProjection(rows, currentMonthResult, { ...options, now, timeZone });
+  return buildKnownProjection(rows, currentMonthResult.summary.balance, {
+    ...options,
+    now,
+    timeZone,
+    scheduledBalance: currentMonthResult.scheduled.balance,
+    recordedCharges: currentMonthResult.recordedCharges,
+  });
 }

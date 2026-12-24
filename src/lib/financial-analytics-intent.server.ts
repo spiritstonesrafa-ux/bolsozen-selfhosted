@@ -107,7 +107,7 @@ function periodFor(
 ): NaturalDatePeriod | { future: true; label: string } {
   if (date.kind === "ambiguous") return { future: true, label: "período informado" };
   if (date.kind === "period") {
-    if (date.period.end > getLocalDateString()) return { future: true, label: date.period.label };
+    if (date.period.start > getLocalDateString()) return { future: true, label: date.period.label };
     return date.period;
   }
   if (date.kind === "point") return { start: date.date, end: date.date, label: date.expression };
@@ -128,7 +128,7 @@ function periodForClassification(
   const parsed = periodFor(text, parseNaturalDate(text));
   if (
     classification &&
-    classification.intent !== "monthly_close" &&
+    classification.intent.endsWith("_comparison") &&
     /\b(m[eê]s passado|m[eê]s atual|este m[eê]s)\b/i.test(text) &&
     !/\b(janeiro|fevereiro|mar[cç]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+\d{4}\b/i.test(
       text,
@@ -173,13 +173,16 @@ function resultLine(close: MonthlyClose): string {
 }
 
 function comparisonLine(close: MonthlyClose, intent: FinancialAnalyticsIntent): string {
+  const partial = close.comparison.currentIsPartial
+    ? ` Comparação parcial com o mês anterior até o dia ${Number(close.previousThrough.slice(-2))}.`
+    : "";
   if (intent === "monthly_comparison") {
     const lines = [
       `Receitas: ${money(close.comparison.income.previous)} → ${money(close.comparison.income.current)} (${changeText(close.comparison.income)}).`,
       `Despesas: ${money(close.comparison.expenses.previous)} → ${money(close.comparison.expenses.current)} (${changeText(close.comparison.expenses)}).`,
       `Saldo: ${money(close.comparison.balance.previous)} → ${money(close.comparison.balance.current)} (${changeText(close.comparison.balance)}).`,
     ];
-    return `Comparação entre o mês anterior e o período atual: ${lines.join(" ")}${close.comparison.currentIsPartial ? " O mês atual ainda está em andamento, então a comparação é parcial." : ""}`;
+    return `Comparação entre o mês anterior e o período atual: ${lines.join(" ")}${partial}`;
   }
   const metric =
     intent === "income_comparison"
@@ -193,10 +196,11 @@ function comparisonLine(close: MonthlyClose, intent: FinancialAnalyticsIntent): 
       : intent === "balance_comparison"
         ? "saldo"
         : "despesas";
-  return `Suas ${label} passaram de ${money(metric.previous)} no mês anterior para ${money(metric.current)} no período atual: ${changeText(metric)}.${close.comparison.currentIsPartial ? " O mês atual ainda está em andamento, então a comparação é parcial." : ""}`;
+  return `${label[0]!.toUpperCase() + label.slice(1)} de ${money(metric.previous)} no mês anterior e ${money(metric.current)} no período atual, com ${changeText(metric)}.${partial}`;
 }
 
 function changeText(metric: MonthlyClose["comparison"]["income"]): string {
+  if (metric.absoluteChange === 0) return "sem alteração";
   return metric.percentageChange === null
     ? `diferença de ${money(Math.abs(metric.absoluteChange))}, sem percentual calculável porque o mês anterior não tinha valor registrado`
     : `${metric.absoluteChange >= 0 ? "aumento" : "redução"} de ${money(Math.abs(metric.absoluteChange))} (${percent(Math.abs(metric.percentageChange))})`;

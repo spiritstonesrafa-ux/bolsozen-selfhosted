@@ -20,6 +20,7 @@ import {
   upsertNotificationPreferences,
 } from "@/lib/notification.functions";
 import { toast } from "sonner";
+import { RestoreBackup } from "@/components/restore-backup";
 import { AppShell } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -509,6 +510,7 @@ function Profile() {
               <span className="block text-xs text-muted-foreground">Baixe um backup em JSON</span>
             </span>
           </Button>
+          <RestoreBackup />
           <Button
             type="button"
             onClick={handleSignOut}

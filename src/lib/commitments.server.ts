@@ -656,9 +656,9 @@ async function prepareCharge(
 }
 
 /** Compromissos que vencem hoje (usados nos lembretes inteligentes). */
-export async function dueToday(supabase: AuthedClient) {
+export async function dueToday(supabase: AuthedClient, commitments?: CommitmentRow[]) {
   const today = getLocalDateString();
-  const rows = await listCommitments(supabase);
+  const rows = commitments ?? (await listCommitments(supabase));
   const due = rows.filter((r) => r.next_charge_at && r.next_charge_at <= today);
 
   const pending: CommitmentRow[] = [];
@@ -685,6 +685,7 @@ export async function syncDueCommitments(supabase: AuthedClient, userId: string)
   const today = getLocalDateString();
   const rows = await listCommitments(supabase);
   const gerados: string[] = [];
+  let changed = false;
   let settings: Awaited<ReturnType<typeof getCashBalanceSettings>> | undefined;
 
   for (const row of rows) {
@@ -704,6 +705,7 @@ export async function syncDueCommitments(supabase: AuthedClient, userId: string)
             advance: { next_charge_at: next },
           });
           if (!skipped.ok) throw new Error(skipped.erro);
+          changed = true;
           cursor = { ...row, next_charge_at: next };
         }
       }
@@ -720,6 +722,7 @@ export async function syncDueCommitments(supabase: AuthedClient, userId: string)
         }
         throw new Error(result.erro);
       }
+      changed = true;
       if (!result.duplicado) gerados.push(cursor.description);
       cursor = {
         ...cursor,
@@ -728,7 +731,7 @@ export async function syncDueCommitments(supabase: AuthedClient, userId: string)
       };
     }
   }
-  return { gerados, total: gerados.length };
+  return { gerados, total: gerados.length, rows: changed ? await listCommitments(supabase) : rows };
 }
 
 /* ------------------------------------------------------------- agregações */

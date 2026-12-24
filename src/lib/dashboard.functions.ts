@@ -3,7 +3,7 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { monthRange } from "@/lib/finance.server";
 import { getLocalDateString } from "@/lib/local-date";
-import { listCommitments, syncDueCommitments } from "@/lib/commitments.server";
+import { syncDueCommitments } from "@/lib/commitments.server";
 import { getMonthlyClose } from "@/lib/financial-analytics-engine.server";
 import { buildKnownProjection } from "@/lib/financial-projection-engine.server";
 import type { DashboardMonthlyViewModel } from "@/lib/dashboard.types";
@@ -50,20 +50,24 @@ export const getDashboardAnalyticsData = createServerFn({ method: "GET" })
   )
   .handler(async ({ data, context }): Promise<DashboardMonthlyViewModel> => {
     const { supabase, userId } = context;
-    await syncDueCommitments(supabase, userId);
+    const { rows: commitments } = await syncDueCommitments(supabase, userId);
 
     const period = monthPeriodFromParam(data?.month);
-    const commitments = await listCommitments(supabase);
+
     const close = await getMonthlyClose(supabase, userId, period, { commitments });
     const projection = close.isPartialPeriod
-      ? buildKnownProjection(commitments, close.summary.balance)
+      ? buildKnownProjection(commitments, close.summary.balance, {
+          recordedCharges: close.recordedCharges,
+          scheduledBalance: close.scheduled.balance,
+        })
       : null;
     const [profileResult, goalsResult, cashBalance, invoiceRows] = await Promise.all([
       supabase.from("profiles").select("display_name").eq("id", userId).maybeSingle(),
       supabase
         .from("goals")
         .select("id, title, saved_amount, target_amount, completed")
-        .order("created_at", { ascending: false }),
+        .order("created_at", { ascending: false })
+        .limit(2),
       getCashBalance(supabase, userId),
       getPayableInvoices(supabase, userId),
     ]);
@@ -102,6 +106,8 @@ export const getDashboardAnalyticsData = createServerFn({ method: "GET" })
         savingsRate: close.summary.savingsRate,
         financialResult: close.summary.financialResult,
       },
+      fullComparison: close.fullComparison,
+      previousThrough: close.previousThrough,
       comparison: {
         income: close.comparison.income,
         expenses: close.comparison.expenses,
@@ -125,6 +131,11 @@ export const getDashboardAnalyticsData = createServerFn({ method: "GET" })
       },
       projection: projection
         ? {
+            scheduled: {
+              income: close.scheduled.incomeTotal,
+              expenses: close.scheduled.expenseTotal,
+              count: close.scheduled.transactionCount,
+            },
             next7Days: { total: projection.next7Days.total, count: projection.next7Days.count },
             remainingCurrentMonth: {
               total: projection.remainingCurrentMonth.total,

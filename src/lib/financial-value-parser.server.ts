@@ -1,4 +1,24 @@
+// Match a whole token so that a prefix such as "R$ 1" cannot win over "R$ 1 234".
+const MONEY_TOKEN =
+  /(?<![\w.,/])(?:r\$\s*)?(\d+(?:(?:[.,]|[ \u00a0\u202f]+)\d+)*)(?:\s*(mil|milh(?:ão|ao|ões|oes))\b)?(?:\s*(reais?|conto[s]?|pila[s]?|rs?)\b)?/giu;
+const VALID_NUMBER =
+  /^(?:\d{1,3}(?:(?:\.\d{3})+|(?:[ \u00a0\u202f]+\d{3})+)(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)$/;
+
+export function normalizeFinancialText(text: string): string {
+  return text.replace(MONEY_TOKEN, (token, digits: string, unit?: string, currency?: string) => {
+    if (!VALID_NUMBER.test(digits)) return token;
+    const prefix = /^r\$/i.test(token) ? "R$ " : "";
+    const suffix = currency ? " reais" : "";
+    const raw = digits.replace(/\s/g, "").replace(/\.(?=\d{3}(?:\D|$))/g, "");
+    if (!unit) return prefix + raw + suffix;
+    const multiplier = unit.toLowerCase() === "mil" ? 1000 : 1000000;
+    const value = Math.round(Number(raw.replace(",", ".")) * multiplier);
+    return Number.isSafeInteger(value) ? prefix + value + suffix : token;
+  });
+}
+
 export function parseFinancialAmount(raw: string): number {
+  raw = normalizeFinancialText(raw.trim()).replace(/^R\$\s*| reais$/g, "");
   const normalized = raw.includes(",")
     ? raw.replace(/\./g, "").replace(",", ".")
     : raw.replace(/\.(?=\d{3}(?:\D|$))/g, "");
@@ -10,8 +30,8 @@ function parseAmount(raw: string): number {
 }
 
 function isPartOfDate(text: string, index: number, length: number): boolean {
-  const start = Math.max(0, index - 1);
-  const end = Math.min(text.length, index + length + 1);
+  const start = Math.max(0, index - 2);
+  const end = Math.min(text.length, index + length + 2);
   return /\d[/-]\d/.test(text.slice(start, end));
 }
 
@@ -28,14 +48,24 @@ function isInstallmentCount(text: string, index: number, length: number): boolea
 // Consume the full monetary token before interpreting decimal and thousands separators.
 const EXPLICIT_MONEY = /r\$\s*(\d+(?:[.,]\d+)*)|(?<![\d.,])(\d+(?:[.,]\d+)*)\s*(?:reais?|rs?)\b/gi;
 export function hasInvalidMoney(text: string): boolean {
-  return [...text.matchAll(EXPLICIT_MONEY)].some(
-    (match) =>
-      !/^(?:\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)$/.test(match[1] ?? match[2]!),
-  );
+  if (
+    /\b(?:mil|milh(?:ão|ao|ões|oes))\s+(?:e\s+)?(?:\d|mil\b|meio\b|(?:[a-z]+zentos|[a-z]+centos|quinhentos)\b|cem\b)/iu.test(
+      text,
+    )
+  )
+    return true;
+  if (/\d[.,]\s*[.,]\d|\d[.,]\s+\d|\d\s+[.,]\d/u.test(text)) return true;
+  for (const match of text.matchAll(MONEY_TOKEN)) {
+    if (/\s/.test(match[1]!) && isDayOfMonth(text, match.index!)) return true;
+    if (!VALID_NUMBER.test(match[1]!)) return true;
+    if (match[2] && !Number.isFinite(parseFinancialAmount(match[0]))) return true;
+  }
+  return false;
 }
 
 export function extractFinancialAmounts(text: string): number[] {
   if (hasInvalidMoney(text)) return [];
+  text = normalizeFinancialText(text);
   const explicit = [...text.matchAll(EXPLICIT_MONEY)].map((match) =>
     parseAmount(match[1] ?? match[2]!),
   );

@@ -525,6 +525,8 @@ export type Database = {
         };
         Returns: Json;
       };
+      cash_balance_totals: { Args: Record<never, never>; Returns: Json };
+      restore_financial_backup: { Args: { p_backup: Json; p_revision?: string }; Returns: Json };
       invoice_balances: { Args: Record<never, never>; Returns: Json };
       adjust_goal_balance: {
         Args: { p_goal: string; p_delta: number; p_operation: string };

@@ -251,105 +251,22 @@ describe("initial balance zero contract", () => {
     expect(calculateCashBalance(zeroSettings, [], [])).not.toEqual({ status: "NOT_CONFIGURED" });
   });
 
-  it.each([100, 1000])(
-    "paginates post-cutover transactions and settlements with cap %i",
-    async (cap) => {
-      const allTransactions = Array.from({ length: 1205 }, (_, i) => ({
-        id: `tx-${i}`,
-        kind: "income",
-        amount: 1,
-        payment_method: "pix",
-        created_at: settings.activated_at,
-      }));
-      const allSettlements = Array.from({ length: 1005 }, (_, i) => ({
-        id: `st-${i}`,
-        amount: 0.5,
-        paid_at: settings.activated_at,
-      }));
-      const client = {
-        from(table: string) {
-          let rangeStart = 0;
-          let rangeEnd = 999;
-          const chain: Record<string, (...args: never[]) => unknown> = {
-            select: () => chain,
-            eq: () => chain,
-            gte: () => chain,
-            lte: () => chain,
-            order: () => chain,
-            range: (from: number, to: number) => {
-              rangeStart = from;
-              rangeEnd = to;
-              return chain;
-            },
-            maybeSingle: () => Promise.resolve({ data: settings, error: null }),
-            then: (resolve: (value: unknown) => unknown) => {
-              const source = table === "transactions" ? allTransactions : allSettlements;
-              return Promise.resolve({
-                data: source.slice(rangeStart, Math.min(rangeEnd + 1, rangeStart + cap)),
-                count: source.length,
-                error: null,
-              }).then(resolve);
-            },
-          };
-          return chain;
-        },
-      } as never;
-
-      const result = await getCashBalance(client, "user-1");
-      expect(result).toEqual({
-        status: "READY",
-        openingBalance: 1000,
-        transactionCashDelta: 1205,
-        settlementCashDelta: -502.5,
-        balance: 1702.5,
-      });
-    },
-  );
-});
-
-it("aplica receitas e despesas futuras apenas na virada do dia em São Paulo", async () => {
-  const rows = [
-    { kind: "expense", payment_method: "pix", amount: 50, occurred_at: "2026-12-25" },
-    { kind: "income", payment_method: null, amount: 80, occurred_at: "2026-12-26" },
-    { kind: "expense", payment_method: "credit_card", amount: 500, occurred_at: "2026-12-25" },
-  ];
-  const db = {
-    from(table: string) {
-      let through = "";
-      const chain = {
-        select: () => chain,
-        eq: () => chain,
-        order: () => chain,
-        gte: (field: string, time: string) => {
-          expect(time).toEqual(settings.activated_at);
-          expect(field).toBe(table === "transactions" ? "created_at" : "paid_at");
-          return chain;
-        },
-        lte: (field: string, day: string) => {
-          expect(field).toBe("occurred_at");
-          through = day;
-          return chain;
-        },
-        maybeSingle: async () => ({ data: { ...settings, opening_balance: 100 }, error: null }),
-        range: async () => ({
-          data: table === "transactions" ? rows.filter((r) => r.occurred_at <= through) : [],
-          error: null,
-        }),
-      };
-      return chain;
-    },
-  } as never;
-  vi.useFakeTimers();
-  try {
-    for (const [when, balance] of [
-      ["2026-12-25T02:59:59Z", 100],
-      ["2026-12-25T03:00:00Z", 50],
-      ["2026-12-26T03:00:00Z", 130],
-    ] as const) {
-      vi.setSystemTime(new Date(when));
-      expect(await getCashBalance(db, "user-1")).toMatchObject({ balance });
-    }
-  } finally {
-    vi.useRealTimers();
-  }
+  it("lê o caixa em uma única consulta agregada, sem transferir o histórico", async () => {
+    const totals = calculateCashBalance(
+      settings,
+      [{ created_at: settings.activated_at, amount: 100000, kind: "income" }],
+      [],
+    );
+    const rpc = vi.fn().mockResolvedValue({ data: totals, error: null });
+    expect(await getCashBalance({ rpc } as never, "user-1")).toEqual(totals);
+    expect(rpc.mock.calls).toEqual([["cash_balance_totals"]]);
+  });
+  it("distingue caixa não ativado de erro de leitura", async () => {
+    const rpc = vi
+      .fn()
+      .mockResolvedValueOnce({ data: { status: "NOT_CONFIGURED" } })
+      .mockResolvedValueOnce({ error: new Error("offline") });
+    expect(await getCashBalance({ rpc } as never, "u")).toEqual({ status: "NOT_CONFIGURED" });
+    await expect(getCashBalance({ rpc } as never, "u")).rejects.toThrow("offline");
+  });
 });

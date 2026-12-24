@@ -84,9 +84,7 @@ export const getAgenda = createServerFn({ method: "GET" })
   .handler(async ({ context }) => {
     const { supabase, userId } = context;
     // Mantém as recorrências atrasadas em dia usando o fluxo existente.
-    await syncDueCommitments(supabase, userId);
-
-    const rows = await listCommitments(supabase);
+    const { rows } = await syncDueCommitments(supabase, userId);
     const today = getLocalDateString();
     const in7 = addDays(today, 7);
     const in30 = addDays(today, 30);

@@ -14,7 +14,9 @@ const writes = [];
 const turns = [];
 const payments = [];
 const deletes = [];
+const restoreRequests = [];
 let chatFixture = false;
+let dashboardFixture = false;
 let invoiceAmount = 100;
 const expense = {
   id: user.id,
@@ -54,6 +56,11 @@ const auth = http
     }
     if (chatFixture && path.endsWith("/credit_cards"))
       value = [{ id: user.id, name: "XP", active: true, closing_day: 20, due_day: 28 }];
+    if (dashboardFixture && path.endsWith("/transactions")) {
+      const range = new URL(req.url, "http://localhost").searchParams.getAll("occurred_at");
+      const start = range.find((s) => s.startsWith("gte."))?.slice(4);
+      if (start) value = [{ ...expense, occurred_at: start }];
+    }
     if (chatFixture && path.endsWith("/transactions")) {
       if (req.method === "GET")
         value = [
@@ -70,6 +77,7 @@ const auth = http
         value = expense;
       }
     }
+    if (path.endsWith("/cash_balance_totals")) value = { status: "NOT_CONFIGURED" };
     if (path.endsWith("/invoice_balances")) {
       value = [
         {
@@ -111,6 +119,16 @@ const auth = http
       value = { id: user.id };
     }
     if (path.startsWith("/auth/")) value = user;
+    if (path.endsWith("/restore_financial_backup")) {
+      restoreRequests.push(p);
+      value = {
+        revision: "1:fixture",
+        added: 1,
+        skipped: 0,
+        counts: { goals: 1 },
+        applied: p.p_revision === "1:fixture",
+      };
+    }
     if (path.endsWith("/finance_revision")) value = String(revision);
     if (path.endsWith("/financial_history_page")) {
       const rows = Array.from({ length: 201 }, (_, i) => ({
@@ -273,7 +291,15 @@ try {
     throw Error("Unexpected financial write");
   console.log("PASS no insert in chat and only one goal contribution");
   await page.waitForLoadState("networkidle");
+  dashboardFixture = true;
   await page.goto(origin + "/dashboard");
+  const comparison = page.getByRole("region", { name: "Comparação mensal" });
+  await comparison.getByText(/até o dia/).waitFor();
+  await comparison.getByRole("button", { name: "Mês inteiro" }).click();
+  await comparison.getByRole("heading", { name: /inteiro/ }).waitFor();
+  await comparison.getByRole("button", { name: "Mesmo período" }).click();
+  await comparison.getByText(/até o dia/).waitFor();
+  console.log("PASS dashboard comparison switch");
   const openInvoice = page.getByRole("button", { name: "Registrar pagamento" });
   const fullPayment = page.getByRole("button", { name: /Pagar.*100,00.*restantes/ });
   await openInvoice.click();
@@ -291,9 +317,59 @@ try {
   payments.length = 0;
   console.log("PASS dashboard preserves confirmed remaining amount and key after reload");
   await page.waitForLoadState("networkidle");
+  await page.goto(origin + "/perfil");
+  await page.getByRole("button", { name: /Restaurar backup/ }).click();
+  const file = page.getByLabel("Arquivo JSON");
+  const confirmRestore = page.getByRole("button", { name: "Confirmar restauração" });
+  await file.setInputFiles({
+    name: "bad.json",
+    mimeType: "application/json",
+    buffer: Buffer.from("{}"),
+  });
+  await page.getByText(/Arquivo incompleto/).waitFor();
+  assert(await confirmRestore.isDisabled());
+  const backup = {
+    version: 1,
+    owner_id: user.id,
+    exported_at: new Date().toISOString(),
+    profile: null,
+    notification_preferences: null,
+    cash_balance_settings: null,
+    goals: [goal],
+    transactions: [],
+    credit_cards: [],
+    commitments: [],
+    card_budgets: [],
+    category_budgets: [],
+    card_settlements: [],
+    counts: {
+      goals: 1,
+      transactions: 0,
+      credit_cards: 0,
+      commitments: 0,
+      card_budgets: 0,
+      category_budgets: 0,
+      card_settlements: 0,
+    },
+  };
+  await file.setInputFiles({
+    name: "backup.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(backup)),
+  });
+  await page.getByText(/1 registro para adicionar/).waitFor();
+  assert.equal(restoreRequests.length, 1);
+  assert.equal(restoreRequests[0].p_revision, undefined);
+  await confirmRestore.click();
+  await page.getByText(/Restauração concluída/).waitFor();
+  assert.equal(restoreRequests.length, 2);
+  assert.equal(restoreRequests[1].p_revision, "1:fixture");
+  assert.deepEqual(restoreRequests[1].p_backup, backup);
+  console.log("PASS restore rejects malformed files and waits for explicit confirmation");
   await page.close();
 
   // Exercise the production route, including serialization of pending confirmations.
+  dashboardFixture = false;
   chatFixture = true;
   const send = async (text, id = crypto.randomUUID()) => {
     const res = await fetch(origin + "/api/chat", {

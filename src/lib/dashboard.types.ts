@@ -24,6 +24,8 @@ export type DashboardMonthlyViewModel = {
     savingsRate: number | null;
     financialResult: FinancialResult;
   };
+  previousThrough: string;
+  fullComparison: Omit<DashboardMonthlyViewModel["comparison"], "previousPeriodLabel">;
   comparison: {
     income: DashboardChangeViewModel;
     expenses: DashboardChangeViewModel;
@@ -46,6 +48,7 @@ export type DashboardMonthlyViewModel = {
     monthlyEquivalent: number;
   };
   projection: null | {
+    scheduled: { income: number; expenses: number; count: number };
     next7Days: { total: number; count: number };
     remainingCurrentMonth: { total: number; count: number };
     resultAfterKnownCommitments: number;

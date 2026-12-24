@@ -1,5 +1,4 @@
-import { getLocalDateString } from "./local-date";
-import { readOrderedPages } from "./read-pages.server";
+import { z } from "zod";
 import type { AuthedClient } from "@/lib/finance.server";
 import type { PaymentMethod } from "@/lib/payment-methods";
 
@@ -192,57 +191,22 @@ export function calculateCashBalance(
   };
 }
 
-async function fetchAllPostCutoverTransactions(
-  supabase: AuthedClient,
-  userId: string,
-  activatedAt: string,
-): Promise<CashBalanceTransaction[]> {
-  const rows = await readOrderedPages((start, end) =>
-    supabase
-      .from("transactions")
-      .select("kind, amount, payment_method, created_at", { count: "exact" })
-      .eq("user_id", userId)
-      .gte("created_at", activatedAt)
-      .lte("occurred_at", getLocalDateString())
-      .order("created_at")
-      .order("id")
-      .range(start, end),
-  );
-  return rows.map((row) => ({
-    kind: row.kind as "income" | "expense",
-    amount: row.amount,
-    paymentMethod: row.payment_method as PaymentMethod | null,
-    created_at: row.created_at,
-  }));
-}
-
-async function fetchAllPostCutoverSettlements(
-  supabase: AuthedClient,
-  userId: string,
-  activatedAt: string,
-): Promise<CashSettlement[]> {
-  return readOrderedPages((start, end) =>
-    supabase
-      .from("card_settlements")
-      .select("amount,paid_at", { count: "exact" })
-      .eq("user_id", userId)
-      .gte("paid_at", activatedAt)
-      .order("paid_at")
-      .order("id")
-      .range(start, end),
-  );
-}
-
+const cashTotals = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("NOT_CONFIGURED") }),
+  z.object({
+    status: z.literal("READY"),
+    openingBalance: z.number(),
+    transactionCashDelta: z.number(),
+    settlementCashDelta: z.number(),
+    balance: z.number(),
+  }),
+]);
 export async function getCashBalance(
   supabase: AuthedClient,
   userId: string,
 ): Promise<CashBalanceResult> {
-  const settings = await getCashBalanceSettings(supabase, userId);
-  if (!settings) return { status: "NOT_CONFIGURED" };
-
-  const [transactions, settlements] = await Promise.all([
-    fetchAllPostCutoverTransactions(supabase, userId, settings.activated_at),
-    fetchAllPostCutoverSettlements(supabase, userId, settings.activated_at),
-  ]);
-  return calculateCashBalance(settings, transactions, settlements);
+  if (!userId) throw new Error("Usuário ausente.");
+  const { data, error } = await supabase.rpc("cash_balance_totals");
+  if (error) throw error;
+  return cashTotals.parse(data);
 }

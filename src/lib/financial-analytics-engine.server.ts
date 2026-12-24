@@ -28,6 +28,7 @@ export type AnalyticsTransaction = {
   category: string;
   description: string | null;
   occurred_at: string;
+  commitment_id?: string | null;
 };
 
 export type FinancialResult = "surplus" | "deficit" | "balanced";
@@ -80,6 +81,10 @@ export type MonthlyClose = {
   isPartialPeriod: boolean;
   transactions: AnalyticsTransaction[];
   summary: FinancialSummary;
+  scheduled: FinancialSummary;
+  recordedCharges: string[];
+  previousThrough: string;
+  fullComparison: MonthlyClose["comparison"];
   comparison: {
     income: FinancialChange;
     expenses: FinancialChange;
@@ -246,7 +251,9 @@ async function loadTransactions(
   const rows = await readAllById((after) => {
     const query = supabase
       .from("transactions")
-      .select("id, kind, amount, category, description, occurred_at", { count: "exact" })
+      .select("id, kind, amount, category, description, occurred_at, commitment_id", {
+        count: "exact",
+      })
       .gte("occurred_at", period.start)
       .lt("occurred_at", endExclusiveISO)
       .order("id")
@@ -256,27 +263,68 @@ async function loadTransactions(
   return rows.sort((a, b) => b.occurred_at.localeCompare(a.occurred_at)) as AnalyticsTransaction[];
 }
 
-async function summarizePeriod(supabase: AuthedClient, period: AnalyticsPeriod) {
-  const rows = await loadTransactions(supabase, period);
-  return { rows, summary: calculateFinancialSummary(rows) };
+export async function getMonthlyActivity(
+  supabase: AuthedClient,
+  period: AnalyticsPeriod,
+  now = new Date(),
+) {
+  const all = await loadTransactions(supabase, period);
+  const cutoff = isCurrentPeriod(period, now) ? getLocalDateString(now) : period.end;
+  const rows = all.filter((row) => row.occurred_at <= cutoff);
+  const scheduled = calculateFinancialSummary(all.filter((row) => row.occurred_at > cutoff));
+  const recordedCharges = all.flatMap((row) =>
+    row.commitment_id ? [row.commitment_id + "/" + row.occurred_at] : [],
+  );
+  return { rows, summary: calculateFinancialSummary(rows), scheduled, recordedCharges };
 }
 
-export async function getMonthlyFinancialSummary(supabase: AuthedClient, period: AnalyticsPeriod) {
-  return (await summarizePeriod(supabase, period)).summary;
+export async function getMonthlyFinancialSummary(
+  supabase: AuthedClient,
+  period: AnalyticsPeriod,
+  now = new Date(),
+) {
+  return (await getMonthlyActivity(supabase, period, now)).summary;
 }
 
-export async function compareMonthlyFinancials(supabase: AuthedClient, period: AnalyticsPeriod) {
-  const previous = previousPeriod(period);
-  const [currentSummary, previousSummary] = await Promise.all([
-    getMonthlyFinancialSummary(supabase, period),
-    getMonthlyFinancialSummary(supabase, previous),
-  ]);
+function comparisons(
+  current: FinancialSummary,
+  prior: AnalyticsTransaction[],
+  period: AnalyticsPeriod,
+  now: Date,
+) {
+  const currentIsPartial = isCurrentPeriod(period, now);
+  const previousThrough = currentIsPartial
+    ? shiftCivilDateByMonths(getLocalDateString(now), -1)
+    : previousPeriod(period).end;
+  function compare(rows: AnalyticsTransaction[]) {
+    const previous = calculateFinancialSummary(rows);
+    return {
+      income: makeFinancialChange(current.incomeTotal, previous.incomeTotal),
+      expenses: makeFinancialChange(current.expenseTotal, previous.expenseTotal),
+      balance: makeFinancialChange(current.balance, previous.balance),
+      currentIsPartial,
+    };
+  }
+  const fullComparison = compare(prior);
   return {
-    income: makeFinancialChange(currentSummary.incomeTotal, previousSummary.incomeTotal),
-    expenses: makeFinancialChange(currentSummary.expenseTotal, previousSummary.expenseTotal),
-    balance: makeFinancialChange(currentSummary.balance, previousSummary.balance),
-    currentIsPartial: isCurrentPeriod(period, new Date()),
+    previousThrough,
+    fullComparison,
+    comparison: currentIsPartial
+      ? compare(prior.filter((row) => row.occurred_at <= previousThrough))
+      : fullComparison,
   };
+}
+
+export async function compareMonthlyFinancials(
+  supabase: AuthedClient,
+  period: AnalyticsPeriod,
+  now = new Date(),
+) {
+  const [current, prior] = await Promise.all([
+    getMonthlyFinancialSummary(supabase, period, now),
+    loadTransactions(supabase, previousPeriod(period)),
+  ]);
+  return comparisons(current, prior, period, now).comparison;
 }
 
 export async function getMonthlyBudgetHealth(
@@ -286,7 +334,7 @@ export async function getMonthlyBudgetHealth(
   rows?: AnalyticsTransaction[],
 ): Promise<BudgetHealth> {
   const budgets = await listCategoryBudgets(supabase, userId, period.start);
-  const transactions = rows ?? (await loadTransactions(supabase, period));
+  const transactions = rows ?? (await getMonthlyActivity(supabase, period)).rows;
   const spentByCategory = new Map<string, number>();
   for (const row of transactions) {
     if (row.kind === "expense")
@@ -310,10 +358,10 @@ export async function getMonthlyClose(
 ): Promise<MonthlyClose> {
   const now = options.now ?? new Date();
   const previous = previousPeriod(period);
-  const currentPeriod = summarizePeriod(supabase, period);
+  const currentPeriod = getMonthlyActivity(supabase, period, now);
   const [current, prior, budgets, commitments] = await Promise.all([
     currentPeriod,
-    summarizePeriod(supabase, previous),
+    loadTransactions(supabase, previous),
     currentPeriod.then(({ rows }) => getMonthlyBudgetHealth(supabase, userId, period, rows)),
     options.commitments ?? listCommitments(supabase),
   ]);
@@ -323,12 +371,9 @@ export async function getMonthlyClose(
     isPartialPeriod: isCurrentPeriod(period, now),
     transactions: current.rows,
     summary: current.summary,
-    comparison: {
-      income: makeFinancialChange(current.summary.incomeTotal, prior.summary.incomeTotal),
-      expenses: makeFinancialChange(current.summary.expenseTotal, prior.summary.expenseTotal),
-      balance: makeFinancialChange(current.summary.balance, prior.summary.balance),
-      currentIsPartial: isCurrentPeriod(period, now),
-    },
+    scheduled: current.scheduled,
+    recordedCharges: current.recordedCharges,
+    ...comparisons(current.summary, prior, period, now),
     expenses: {
       largest: largestExpenseFromRows(current.rows),
       categoryBreakdown: calculateCategoryBreakdown(current.rows),

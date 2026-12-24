@@ -30,6 +30,13 @@ it("projects installments and recurring commitments in civil windows", () => {
     ...extra,
   });
   const now = new Date("2026-08-10T12:00:00Z");
+  const forecast = buildKnownProjection(
+    [row("linked", "2026-08-15", 80), row("due", "2026-08-16", 15)],
+    -20,
+    { now, scheduledBalance: 120, recordedCharges: ["linked/2026-08-15"] },
+  );
+  assert.equal(forecast.remainingCurrentMonth.total, 15);
+  assert.equal(forecast.monthEndKnownProjection.resultAfterKnownCommitments, 85);
   const rows = [
     row("single", "2026-08-15", 100),
     row("outside7", "2026-08-20", 50),

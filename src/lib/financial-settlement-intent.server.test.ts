@@ -17,6 +17,7 @@ const card = {
 
 function mockSupabase() {
   const settlements: Array<Record<string, unknown>> = [];
+  const queries: string[] = [];
   const inserts: string[] = [];
   const transactions = [
     { billing_due_date: "2026-08-28", amount: 166.67, card_id: card.id },
@@ -34,6 +35,7 @@ function mockSupabase() {
   };
   const supabase = {
     from(table: string) {
+      queries.push(table);
       const filters = new Map<string, unknown>();
       let inserted: Record<string, unknown> | null = null;
       const chain: Record<string, (...args: never[]) => unknown> = {
@@ -110,6 +112,7 @@ function mockSupabase() {
       return chain;
     },
     rpc: async (_name: string, args: Record<string, unknown>) => {
+      queries.push(_name);
       if (_name === "invoice_balances")
         return {
           data: transactions.map((t) => ({
@@ -117,7 +120,7 @@ function mockSupabase() {
             name: card.name,
             active: true,
             due: t.billing_due_date,
-            gross: t.amount,
+            gross: Number(t.amount.toFixed(2)),
             paid: 0,
             quantity: 1,
           })),
@@ -147,7 +150,7 @@ function mockSupabase() {
       };
     },
   };
-  return { supabase: supabase as never, inserts, settlements, transactions };
+  return { supabase: supabase as never, inserts, settlements, transactions, queries };
 }
 
 describe("Zen invoice settlement intent", () => {
@@ -159,6 +162,18 @@ describe("Zen invoice settlement intent", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.useRealTimers();
+  });
+  it("resolve uma fatura em um único agregado mesmo com muitos vencimentos", async () => {
+    const mock = mockSupabase();
+    for (let year = 2027; year < 2127; year++)
+      mock.transactions.push({ billing_due_date: year + "-08-28", amount: 100, card_id: card.id });
+    const result = await routeSettlementIntent({
+      supabase: mock.supabase,
+      userId: "user-1",
+      text: "Paguei a fatura do XP de agosto de 2026",
+    });
+    expect(result?.action).toBe("confirmation");
+    expect(mock.queries).toEqual(["credit_cards", "invoice_balances"]);
   });
   async function offer(text = "Paguei a fatura do XP de agosto") {
     const mock = mockSupabase();

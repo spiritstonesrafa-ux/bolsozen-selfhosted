@@ -56,6 +56,6 @@ assert.match(commitments, /shiftCivilDate\(iso, 7\)/);
 assert.match(commitments, /shiftCivilDateByMonths\(iso, step, day\)/);
 const analytics = fs.readFileSync("src/lib/financial-analytics-engine.server.ts", "utf8");
 assert.match(analytics, /const endExclusiveISO = shiftCivilDate\(period\.end, 1\)/);
-const chat = fs.readFileSync("src/routes/api/chat.ts", "utf8");
+const chat = fs.readFileSync("src/lib/chat-tools.server.ts", "utf8");
 assert.match(chat, /input\.occurred_at \?\? getLocalDateString\(\)/);
 console.log("temporal civil smoke tests passed (18 cases)");

@@ -1,3 +1,4 @@
+import { parseBackup, restoreFinancialBackup } from "./backup.server";
 import { payCommitment } from "./agenda.functions";
 import { validateChatBody } from "./chat-hardening.server";
 import { listFinancialHistory } from "./finance.functions";
@@ -106,6 +107,9 @@ function fixture(rows: Record<string, Row[]> = {}, cap = 100, failAt = 0) {
         writes.push(args["p_transaction"] as Row);
         return { data: uid, error: null };
       }
+      if (_name === "invoice_balances") return { data: [], error: null };
+      if (_name === "cash_balance_totals")
+        return { data: { status: "NOT_CONFIGURED" }, error: null };
       if (_name === "finance_revision") return { data: "1", error: null };
       if (_name === "apply_commitment_event") {
         if (failAt < 0) throw new Error("offline");
@@ -356,8 +360,7 @@ it("10 keeps December commitments out of November", async () => {
   vi.useFakeTimers();
   try {
     vi.setSystemTime(new Date("2026-12-22T15:00:00Z"));
-    const { context, db } = fixture({ commitments: [installment] });
-    db.rpc.mockResolvedValue({ data: [], error: null } as never);
+    const { context } = fixture({ commitments: [installment] });
     expect(await call(getDashboardAnalyticsData, context, { month: "2026-11" })).toMatchObject({
       projection: null,
     });
@@ -653,4 +656,57 @@ it("A1 não interpreta quantidade de dias como dinheiro quando falta a forma de 
     });
   }
   expect(writes).toHaveLength(0);
+});
+
+it("exporta um JSON que pode ser validado e restaurado apenas pela mesma conta", async () => {
+  const owner = crypto.randomUUID();
+  const stamp = "2026-12-01T00:00:00+00:00";
+  const rows = {
+    transactions: [{ ...tx, user_id: owner, parceled: false, created_at: stamp }],
+    credit_cards: [{ ...cards[0], user_id: owner, created_at: stamp, updated_at: stamp }],
+  };
+  const { context } = fixture(rows);
+  const raw = JSON.stringify(await call(exportBackup, { ...context, userId: owner }));
+  const valid = parseBackup(raw, owner);
+  expect(valid.transactions[0]).toMatchObject(rows.transactions[0]!);
+  const legacy = { ...valid, version: undefined, owner_id: undefined };
+  expect(parseBackup(JSON.stringify(legacy), owner).transactions).toHaveLength(1);
+  const rpc = vi.fn();
+  for (const file of [
+    { ...valid, version: 2 },
+    { ...valid, owner_id: card },
+    { ...legacy, transactions: [{ ...tx, user_id: card, created_at: stamp, parceled: false }] },
+    { ...valid, transactions: [] },
+    { ...valid, transactions: [{ ...rows.transactions[0], amount: -1 }] },
+    { ...valid, transactions: [{ ...rows.transactions[0], occurred_at: "2026-02-30" }] },
+    {
+      ...valid,
+      counts: { ...valid.counts, transactions: 2 },
+      transactions: [...rows.transactions, ...rows.transactions],
+    },
+  ]) {
+    expect(
+      await restoreFinancialBackup({ rpc } as never, owner, JSON.stringify(file)),
+    ).toMatchObject({ ok: false });
+  }
+  expect(rpc).not.toHaveBeenCalled();
+  const plan = {
+    revision: "1:abc",
+    added: 2,
+    skipped: 0,
+    counts: { transactions: 1, credit_cards: 1 },
+    applied: false,
+  };
+  rpc
+    .mockResolvedValueOnce({ data: plan })
+    .mockResolvedValueOnce({ data: { ...plan, applied: true } });
+  expect(await restoreFinancialBackup({ rpc } as never, owner, raw)).toEqual({ ok: true, plan });
+  expect(await restoreFinancialBackup({ rpc } as never, owner, raw, plan.revision)).toMatchObject({
+    ok: true,
+    plan: { applied: true },
+  });
+  expect(rpc.mock.calls).toEqual([
+    ["restore_financial_backup", { p_backup: valid }],
+    ["restore_financial_backup", { p_backup: valid, p_revision: plan.revision }],
+  ]);
 });

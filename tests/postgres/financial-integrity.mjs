@@ -470,6 +470,228 @@ grant usage on schema auth to authenticated, anon, service_role; create schema e
       console.log(n, "cards, median ms", ((times[4] + times[5]) / 2).toFixed(2));
     }
   });
+  const newAccount = async () => {
+    const id = randomUUID();
+    await c.query("reset role");
+    await c.query("insert into auth.users(id,email) values($1,'restore@example.invalid')", [id]);
+    await c.query("set role authenticated; set request.jwt.claim.sub='" + id + "'");
+    return id;
+  };
+  await check("cash totals apply cutover, local date, card and payment once", async () => {
+    const id = await newAccount();
+    assert.deepEqual((await one("select cash_balance_totals() as x")).x, {
+      status: "NOT_CONFIGURED",
+    });
+    const card = randomUUID();
+    await c.query(
+      "insert into credit_cards(user_id,id,name,closing_day,due_day) values($1,$2,'Teste',10,20)",
+      [id, card],
+    );
+    await c.query(
+      "insert into cash_balance_settings(user_id,opening_balance,activated_at) values($1,100,now()-interval '1 day')",
+      [id],
+    );
+    await c.query(
+      `insert into transactions(user_id,amount,kind,occurred_at,created_at)
+ select $1,amount,kind,(now() at time zone 'America/Sao_Paulo')::date+days,now()-age
+ from (values (99,'income',-1,interval '2 days'),(30,'income',0,interval '0 days'),(5,'expense',0,interval '0 days'),(400,'income',1,interval '0 days'),(200,'expense',1,interval '0 days')) v(amount,kind,days,age)`,
+      [id],
+    );
+    await c.query(
+      "insert into transactions(user_id,amount,kind,occurred_at,card_id,payment_method,billing_closing_date,billing_due_date) values($1,50,'expense','2026-08-01',$2,'credit_card','2026-08-10','2026-08-20')",
+      [id, card],
+    );
+    await c.query("reset role");
+    await c.query(
+      "insert into card_settlements(user_id,card_id,amount,billing_due_date,paid_at) values($1,$2,7,'2026-08-20',now()),($1,$2,11,'2026-08-20',now()-interval '2 days')",
+      [id, card],
+    );
+    await c.query("set role authenticated");
+    assert.deepEqual((await one("select cash_balance_totals() as x")).x, {
+      status: "READY",
+      openingBalance: 100,
+      transactionCashDelta: 25,
+      settlementCashDelta: -7,
+      balance: 118,
+    });
+  });
+  await check(
+    "restore preview, ownership, stale confirmation, rollback and idempotent merge",
+    async () => {
+      const owner = await newAccount(),
+        card = randomUUID(),
+        goal = randomUUID(),
+        commitment = randomUUID(),
+        tx = randomUUID();
+      const stamp = "2026-09-01T14:00:00Z";
+      const base = { user_id: owner, created_at: stamp, updated_at: stamp };
+      const tables = {
+        credit_cards: [
+          { ...base, id: card, name: "A", active: true, closing_day: 10, due_day: 20 },
+        ],
+        goals: [
+          {
+            ...base,
+            id: goal,
+            title: "Reserva",
+            target_amount: 500,
+            saved_amount: 10,
+            completed: true,
+          },
+        ],
+        commitments: [
+          {
+            ...base,
+            id: commitment,
+            commitment_type: "recurring",
+            transaction_kind: "expense",
+            description: "TV",
+            category: "Outros",
+            amount: 10,
+            frequency: "monthly",
+            active: true,
+            auto_generate: true,
+            next_charge_at: "2026-10-01",
+          },
+        ],
+        transactions: [
+          {
+            ...base,
+            id: tx,
+            kind: "expense",
+            amount: 10,
+            category: "Outros",
+            description: "TV",
+            occurred_at: "2026-09-01",
+            parceled: false,
+            commitment_id: commitment,
+            payment_method: "credit_card",
+            card_id: card,
+            billing_due_date: "2026-09-20",
+            billing_closing_date: "2026-09-10",
+          },
+        ],
+        card_budgets: [
+          {
+            ...base,
+            id: randomUUID(),
+            card_id: card,
+            period_start: "2026-09-01",
+            limit_amount: 200,
+          },
+        ],
+        category_budgets: [
+          {
+            ...base,
+            id: randomUUID(),
+            category: "Outros",
+            period_start: "2026-09-01",
+            limit_amount: 300,
+          },
+        ],
+        card_settlements: [
+          {
+            ...base,
+            id: randomUUID(),
+            card_id: card,
+            billing_due_date: "2026-09-20",
+            paid_at: stamp,
+            amount: 10,
+          },
+        ],
+      };
+      const backup = {
+        ...tables,
+        exported_at: stamp,
+        version: 1,
+        owner_id: owner,
+        counts: Object.fromEntries(Object.keys(tables).map((k) => [k, 1])),
+        profile: { display_name: "Ignorado", theme: "dark" },
+        cash_balance_settings: {
+          opening_balance: 100,
+          activated_at: stamp,
+          created_at: stamp,
+          updated_at: stamp,
+        },
+        notification_preferences: {
+          daily_reminder_enabled: false,
+          daily_reminder_time: "20:00",
+          timezone: "America/Sao_Paulo",
+          created_at: stamp,
+          updated_at: stamp,
+        },
+      };
+      const restore = async (file, rev = null) =>
+        (await one("select restore_financial_backup($1,$2) as x", [file, rev])).x;
+      const preview = await restore(backup);
+      assert.equal(preview.applied, false);
+      assert.equal(preview.counts.transactions, 1);
+      assert.equal((await one("select count(*)::int as n from transactions")).n, 0);
+      await assert.rejects(restore({ ...backup, owner_id: u }));
+      await assert.rejects(
+        restore({ ...backup, transactions: [{ ...tables.transactions[0], user_id: u }] }),
+      );
+      await assert.rejects(restore({ ...backup, transactions: [] }));
+      await assert.rejects(
+        restore({
+          ...backup,
+          goals: [...tables.goals, ...tables.goals],
+          counts: { ...backup.counts, goals: 2 },
+        }),
+      );
+      await c.query("update profiles set display_name='Nome atual' where id=$1", [owner]);
+      await assert.rejects(restore(backup, preview.revision));
+      const bad = { ...backup, card_settlements: [{ ...tables.card_settlements[0], amount: 11 }] };
+      await assert.rejects(restore(bad, (await restore(bad)).revision), /excedem/);
+      assert.equal((await one("select count(*)::int as n from goals")).n, 0);
+      const confirmed = (await restore(backup)).revision;
+      await d.query("begin");
+      try {
+        await d.query("select pg_advisory_xact_lock(hashtextextended($1,0))", [
+          "card-settlement-target:" + owner + ":" + card + ":2026-09-20",
+        ]);
+        await assert.rejects(restore(backup, confirmed), /mudaram/);
+      } finally {
+        await d.query("rollback");
+      }
+      assert.equal((await one("select count(*)::int as n from credit_cards")).n, 0);
+      const ok = await restore(backup, confirmed);
+      assert.equal(ok.applied, true);
+      assert.equal((await one("select completed from goals where id=$1", [goal])).completed, true);
+      assert.equal((await one("select display_name from profiles")).display_name, "Nome atual");
+      assert.equal((await one("select commitment_id from transactions")).commitment_id, commitment);
+      assert.equal((await one("select invoice_balances() as x")).x[0].paid, 10);
+      await c.query("update goals set title='Atual' where id=$1", [goal]);
+      const repeat = await restore(backup);
+      assert.equal(repeat.added, 0);
+      assert.equal((await restore(backup, repeat.revision)).added, 0);
+      assert.equal((await one("select title from goals")).title, "Atual");
+    },
+  );
+  await check("bounded cash result at 10k, 50k and 100k rows", async () => {
+    const owner = await newAccount();
+    await c.query(
+      "insert into cash_balance_settings(user_id,opening_balance,activated_at) values($1,0,now()-interval '1 day')",
+      [owner],
+    );
+    let prev = 0;
+    for (const size of [10000, 50000, 100000]) {
+      await c.query(
+        "insert into transactions(user_id,kind,amount,occurred_at) select $1,'income',1,(now() at time zone 'America/Sao_Paulo')::date from generate_series(1,$2::int)",
+        [owner, size - prev],
+      );
+      prev = size;
+      const samples = [];
+      for (let i = 0; i < 5; i++) {
+        const start = performance.now();
+        const { x } = await one("select cash_balance_totals() as x");
+        samples.push(performance.now() - start);
+        assert.equal(x.balance, size);
+        assert(JSON.stringify(x).length < 200);
+      }
+      console.log(size, "rows, median ms", samples.sort((a, b) => a - b)[2].toFixed(2));
+    }
+  });
   process.exitCode = failures ? 1 : 0;
 } finally {
   await c.end();

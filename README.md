@@ -129,11 +129,17 @@ O BolsoZen funciona integralmente sem depender de IA. O processamento financeiro
 
 ## Qualidade e homologação
 
-Na revisão local de dezembro, os 631 testes em 41 arquivos do Vitest, os 21 scripts de verificação e os 16 grupos de PostgreSQL passaram. O typecheck e o build passaram. O lint apresentou dez avisos preexistentes de Fast Refresh.
+Consulte os totais da versão em uso com `npm test` e `npm run test:e2e -- --list`. A [integração contínua](.github/workflows/ci.yml) executa `npm run typecheck`, `npm run lint -- --max-warnings=0`, os testes unitários, os scripts `scripts/smoke-*.mjs`, o build e os testes de banco. Consulte os resultados de cada execução para conferir falhas e avisos.
 
-O Playwright inclui 105 cenários. A validação autenticada completa exige um Supabase descartável e uma conta dedicada conforme `e2e/HARNESS.md`. O teste `node tests/financial-ui.mjs` usa o build com as variáveis fictícias da CI, Chrome instalado (Chromium no ambiente CI), sessão simulada e duas portas locais livres, 3538 e 53117. Ele cobre uma nova tentativa de aporte após perda da resposta, falha na consulta de metas, alteração entre páginas do histórico, recuperação da Agenda e uma pergunta que não pode criar despesas.
+A validação autenticada completa exige um Supabase descartável e uma conta dedicada conforme `e2e/HARNESS.md`. O teste `node tests/financial-ui.mjs` usa o build com as variáveis fictícias da CI, Chrome instalado (Chromium no ambiente CI), sessão simulada e duas portas locais livres, 3538 e 53117. Ele cobre uma nova tentativa de aporte após perda da resposta, falha na consulta de metas, alteração entre páginas do histórico, recuperação da Agenda e uma pergunta que não pode criar despesas.
 
 A suíte cobre, entre outros pontos, criação e edição de lançamentos, esclarecimentos em múltiplas mensagens, compras parceladas consecutivas, pagamentos de fatura, metas, orçamentos, recorrências, histórico, Dashboard e proteção cross-account.
+
+### Painel e recuperação de dados
+
+O painel usa a data de São Paulo. Durante o mês, o resumo e as categorias consideram os lançamentos até hoje. A previsão inclui receitas e despesas futuras cadastradas e desconta compromissos pendentes uma única vez. A comparação padrão vai até o mesmo dia do mês anterior, limitado ao último dia disponível. Use **Mês inteiro** para comparar com o mês anterior completo.
+
+Em **Perfil**, use **Exportar meus dados** e guarde o JSON em local privado. Para recuperar registros, selecione **Restaurar backup**, escolha o arquivo da mesma conta, confira a prévia e clique em **Confirmar restauração**. O sistema preserva registros com o mesmo identificador, assim como perfil, saldo inicial e preferências já configurados. A restauração inclui lançamentos, cartões, pagamentos, orçamentos, compromissos e metas. Conversas, credenciais e inscrições em dispositivos ficam fora do arquivo. Backups antigos precisam identificar o titular pelos registros financeiros. Mudanças durante a revisão exigem uma nova prévia. Conflitos de integridade cancelam a importação inteira.
 
 ## Executando localmente
 
@@ -176,7 +182,7 @@ Para habilitar o botão **Continuar com Google**:
 
 ### Integridade financeira
 
-Aplique as migrações em ordem até `20261224160000_chat_and_payment_integrity.sql` antes de iniciar esta versão. A última migração cria os recibos de mensagens, adiciona a versão de cada lançamento e substitui a assinatura da função de pagamento. Atualize banco e aplicação na mesma janela de manutenção, pois a assinatura antiga de cinco argumentos deixa de existir. As regras de caixa, parcelas, faturas e metas estão em [Decisões da auditoria](DECISOES-AUDITORIA.md).
+Aplique todas as migrações de `supabase/migrations/` em ordem antes de iniciar esta versão. A migração `20261224180000_cash_and_restore.sql` adiciona as funções `cash_balance_totals` e `restore_financial_backup`. A migração anterior cria os recibos de mensagens, adiciona a versão de cada lançamento e substitui a assinatura da função de pagamento. Atualize banco e aplicação na mesma janela de manutenção, pois a assinatura antiga de cinco argumentos deixa de existir. As regras de caixa, parcelas, faturas e metas estão em [Decisões da auditoria](DECISOES-AUDITORIA.md).
 
 Para testar SQL, use **somente um cluster PostgreSQL local descartável**. O teste cria um banco com nome aleatório, simula a autenticação e abre duas conexões. Ele cria os papéis de teste se necessário e deixa o banco disponível para inspeção. As duas migrações de integração com o agendador ficam fora deste teste. Instale as dependências com `npm ci --prefix tests/postgres --ignore-scripts`, configure `BOLSOZEN_TEST_PG_PORT` para a porta desse cluster e rode `node tests/postgres/financial-integrity.mjs`. O servidor deve aceitar a conexão do usuário local `postgres` com permissão de criar bancos e papéis.
 

@@ -761,6 +761,15 @@ it("does not rewrite the historical cycle for a payment already selected", async
 
 describe("Integridade das escritas pelo chat", () => {
   it.each([
+    ["Recebi 2 mil reais de salário", 2000],
+    ["Recebi R$ 2 mil de salário", 2000],
+    ["Recebi 1,5 mil reais de salário", 1500],
+    ["Recebi R$ 1 234,56 de salário", 1234.56],
+    ["Gastei 1.234,56 no Pix", 1234.56],
+    ["Gastei 1.500 no Pix", 1500],
+    ["Recebi 3 milhões", 3000000],
+    ["Gastei 150 conto no Pix", 150],
+    ["Gastei 50 pila no Pix", 50],
     ["Recebi R$1234,56 de salário", 1234.56],
     ["Recebi R$ 3200", 3200],
     ["Gastei R$ 12.50 no pix", 12.5],
@@ -786,6 +795,11 @@ describe("Integridade das escritas pelo chat", () => {
     "Não recebi 400 reais",
     "Ainda não recebi meu salário de R$ 3.200",
     "não foi 20, foi 30",
+    "Recebi R$ 1 23,45 de salário",
+    "Recebi 2 mil e 500 reais",
+    "Recebi 2 mil ou 3 mil de salário",
+    "Recebi 2 mil e quinhentos reais",
+    "Gastei R$ 1. 234,56 no Pix",
     "Gastei R$ 12,543 no Pix",
     "Recebi R$ 1.23.456",
     "Não confirmo, não apague meu último gasto",

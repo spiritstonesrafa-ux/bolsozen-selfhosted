@@ -158,7 +158,7 @@ export async function routeProjectionIntent({
     }
     return result(
       intent,
-      `Seu resultado atual do m\u00eas \u00e9 ${money(projection.monthEndKnownProjection.currentMonthResult)}.\nVoc\u00ea ainda tem ${money(projection.monthEndKnownProjection.knownRemainingExpenses)} em compromissos conhecidos.\nDepois desses compromissos, o resultado fica em ${money(projection.monthEndKnownProjection.resultAfterKnownCommitments)}.\n\nIsso considera apenas os compromissos cadastrados e n\u00e3o inclui gastos espont\u00e2neos futuros nem receitas futuras n\u00e3o cadastradas.`,
+      `Seu resultado atual do m\u00eas \u00e9 ${money(projection.monthEndKnownProjection.currentMonthResult)}.\nO saldo dos lançamentos futuros cadastrados é ${money(projection.monthEndKnownProjection.scheduledBalance)}.\nVoc\u00ea ainda tem ${money(projection.monthEndKnownProjection.knownRemainingExpenses)} em compromissos conhecidos.\nDepois desses compromissos, o resultado fica em ${money(projection.monthEndKnownProjection.resultAfterKnownCommitments)}.\n\nIsso considera os lançamentos e compromissos cadastrados e n\u00e3o inclui gastos espont\u00e2neos futuros nem receitas futuras n\u00e3o cadastradas.`,
       projection.remainingCurrentMonth,
     );
   } catch (error) {
