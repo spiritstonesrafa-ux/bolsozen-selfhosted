@@ -102,6 +102,10 @@ function fixture(rows: Record<string, Row[]> = {}, cap = 100, failAt = 0) {
       return chain;
     },
     rpc: vi.fn(async (_name: string, args: Row) => {
+      if (_name === "create_chat_transaction") {
+        writes.push(args["p_transaction"] as Row);
+        return { data: uid, error: null };
+      }
       if (_name === "finance_revision") return { data: "1", error: null };
       if (_name === "apply_commitment_event") {
         if (failAt < 0) throw new Error("offline");

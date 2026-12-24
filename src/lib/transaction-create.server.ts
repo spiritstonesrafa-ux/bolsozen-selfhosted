@@ -8,6 +8,7 @@ export async function createTransaction(
   supabase: AuthedClient,
   userId: string,
   input: {
+    operationId?: string;
     kind: "expense" | "income";
     amount: number;
     category: string;
@@ -49,23 +50,32 @@ export async function createTransaction(
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "Cartão inválido." };
   }
+  const transaction = {
+    user_id: userId,
+    kind: input.kind,
+    amount: amount.data,
+    category: input.category.trim(),
+    description: input.description,
+    occurred_at: date.data,
+    parceled: false,
+    installment_number: null,
+    installment_total: null,
+    installment_total_amount: null,
+    payment_method: input.paymentMethod ?? null,
+    card_id: input.cardId ?? null,
+    ...billing,
+  };
+  if (input.operationId) {
+    const { data, error } = await supabase.rpc("create_chat_transaction", {
+      p_operation: input.operationId,
+      p_transaction: transaction,
+    });
+    if (error || !data) return { ok: false, error: error?.message ?? "Lançamento não confirmado." };
+    return { ok: true, id: data };
+  }
   const { data, error } = await supabase
     .from("transactions")
-    .insert({
-      user_id: userId,
-      kind: input.kind,
-      amount: amount.data,
-      category: input.category.trim(),
-      description: input.description,
-      occurred_at: date.data,
-      parceled: false,
-      installment_number: null,
-      installment_total: null,
-      installment_total_amount: null,
-      payment_method: input.paymentMethod ?? null,
-      card_id: input.cardId ?? null,
-      ...billing,
-    } as never)
+    .insert(transaction)
     .select("id")
     .maybeSingle();
   if (error || !data?.id) {

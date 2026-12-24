@@ -1,3 +1,5 @@
+export const CONFIRMATION_TTL_MS = 10 * 60 * 1000;
+
 export const PENDING_CANCELLATION =
   /^(?:n[aã]o|cancela(?:r)?|esquece(?: isso)?|deixa pra l[aá]|n[aã]o quero mais|pode cancelar)[.! ]*$/i;
 

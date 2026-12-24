@@ -341,9 +341,58 @@ grant usage on schema auth to authenticated, anon, service_role; create schema e
       false,
     );
   });
+  const chatTx = {
+    kind: "expense",
+    amount: 42,
+    category: "Alimentação",
+    description: "Almoço",
+    occurred_at: "2026-12-24",
+    payment_method: "cash",
+  };
+  const createChat = async (db, key, input = chatTx) =>
+    (await db.query("select create_chat_transaction($1,$2) id", [key, input])).rows[0].id;
+  await check(
+    "Chat: simultaneous retries, conflicting payload, independent IDs and deleted receipts",
+    async () => {
+      const [a, b] = await Promise.all([createChat(c, "chat:A"), createChat(d, "chat:A")]);
+      assert.equal(a, b);
+      assert.equal(await createChat(c, "chat:A"), a);
+      assert.equal(
+        (await one("select count(*)::int n from transactions where description='Almoço'")).n,
+        1,
+      );
+      await assert.rejects(createChat(c, "chat:A", { ...chatTx, amount: 43 }), /outros dados/);
+      assert.notEqual(await createChat(d, "chat:B"), a);
+      await c.query("delete from transactions where id=$1", [a]);
+      await assert.rejects(createChat(d, "chat:A"), /excluído/);
+      await d.query("set request.jwt.claim.sub='" + v + "'");
+      try {
+        assert.notEqual(await createChat(d, "chat:A"), a);
+      } finally {
+        await d.query("set request.jwt.claim.sub='" + u + "'");
+      }
+    },
+  );
+  await check("Chat: stale deletion cannot remove a changed transaction", async () => {
+    const id = await createChat(c, "chat:C");
+    const before = await one("select row_version from transactions where id=$1", [id]);
+    await d.query("update transactions set amount=35 where id=$1", [id]);
+    const remove = (version) =>
+      c.query("delete from transactions where id=$1 and row_version=$2", [id, version]);
+    assert.equal((await remove(before.row_version)).rowCount, 0);
+    const after = await one("select row_version from transactions where id=$1", [id]);
+    assert.equal((await remove(after.row_version)).rowCount, 1);
+    assert.equal((await remove(after.row_version)).rowCount, 0);
+  });
   await check("O1 partial and remaining invoice payments", async () => {
-    const pay = async (mode, amount, key) =>
-      one("select record_card_invoice_payment($1,'2027-01-31',$2,$3,$4) v", [k, mode, amount, key]);
+    const pay = async (mode, amount, key, expected = null) =>
+      one("select record_card_invoice_payment($1,'2027-01-31',$2,$3,$4,$5) v", [
+        k,
+        mode,
+        amount,
+        key,
+        expected,
+      ]);
     const key = randomUUID();
     await pay("SPECIFIC_AMOUNT", 10, key);
     await pay("SPECIFIC_AMOUNT", 10, key);
@@ -357,7 +406,31 @@ grant usage on schema auth to authenticated, anon, service_role; create schema e
       ),
       10,
     );
-    await pay("REMAINING", null, randomUUID());
+    const due = async () =>
+      (await one("select invoice_balances() v")).v.find((x) => x.due === "2027-01-31");
+    const balance = (await due()).gross - 10;
+    await assert.rejects(pay("REMAINING", null, key, balance), /idempotência/);
+    await assert.rejects(pay("SPECIFIC_AMOUNT", 11, key), /idempotência/);
+    await assert.rejects(pay("REMAINING", null, randomUUID()), /inválida/);
+    await d.query(
+      "insert into transactions(user_id,kind,amount,occurred_at,card_id,payment_method,billing_closing_date,billing_due_date) values($1,'expense',50,'2027-01-05',$2,'credit_card','2027-01-25','2027-01-31')",
+      [u, k],
+    );
+    await assert.rejects(pay("REMAINING", null, randomUUID(), balance), /saldo restante mudou/);
+    assert.equal((await due()).paid, 10);
+    await pay("SPECIFIC_AMOUNT", 1, randomUUID());
+    await assert.rejects(
+      pay("REMAINING", null, randomUUID(), balance + 50),
+      /saldo restante mudou/,
+    );
+    const finalKey = randomUUID();
+    assert.equal(
+      (await pay("REMAINING", null, finalKey, balance + 49)).v.acceptedAmount,
+      balance + 49,
+    );
+    assert.equal((await pay("REMAINING", null, finalKey, balance + 49)).v.idempotentReplay, true);
+    await assert.rejects(pay("REMAINING", null, finalKey, balance), /idempotência/);
+    await assert.rejects(pay("SPECIFIC_AMOUNT", balance + 49, finalKey), /idempotência/);
     const target = (await one("select invoice_balances() v")).v.find((x) => x.due === "2027-01-31");
     assert.equal(target.paid, target.gross);
   });

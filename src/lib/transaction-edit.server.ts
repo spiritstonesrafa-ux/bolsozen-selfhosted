@@ -58,6 +58,7 @@ export const EDITABLE_COLUMNS = [
 export type TransactionRow = {
   id: string;
   created_at?: string;
+  row_version?: string;
   kind: string;
   amount: number | string;
   category: string;

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { spawn } from "node:child_process";
 import http from "node:http";
@@ -10,6 +11,21 @@ const user = {
 };
 // Isolated fixture. Run with the placeholder Vite settings from CI.
 const writes = [];
+const turns = [];
+const payments = [];
+const deletes = [];
+let chatFixture = false;
+let invoiceAmount = 100;
+const expense = {
+  id: user.id,
+  row_version: "00000000-0000-4000-8000-000000000002",
+  category: "Mercado",
+  kind: "expense",
+  amount: 100,
+  description: "Mercado",
+  occurred_at: "2026-08-15",
+};
+
 let revision = 1;
 
 let fail = true,
@@ -32,6 +48,63 @@ const auth = http
     for await (const chunk of req) body += chunk;
     const p = JSON.parse(body || "{}");
     let value = [];
+    if (path.endsWith("/chat_messages")) {
+      if (req.method === "POST") turns.unshift(p);
+      else value = turns;
+    }
+    if (chatFixture && path.endsWith("/credit_cards"))
+      value = [{ id: user.id, name: "XP", active: true, closing_day: 20, due_day: 28 }];
+    if (chatFixture && path.endsWith("/transactions")) {
+      if (req.method === "GET")
+        value = [
+          {
+            ...expense,
+            amount: invoiceAmount,
+            card_id: user.id,
+            billing_due_date: "2026-08-28",
+            payment_method: "credit_card",
+          },
+        ];
+      if (req.method === "DELETE") {
+        deletes.push(new URL(req.url, "http://localhost").searchParams);
+        value = expense;
+      }
+    }
+    if (path.endsWith("/invoice_balances")) {
+      value = [
+        {
+          card_id: user.id,
+          name: "XP",
+          active: true,
+          due: "2026-08-28",
+          gross: invoiceAmount,
+          paid: 0,
+          quantity: 1,
+        },
+      ];
+    }
+    if (path.endsWith("/record_card_invoice_payment")) {
+      payments.push(p);
+      if (!chatFixture && payments.length === 1) {
+        res.statusCode = 503;
+        res.setHeader("Content-Type", "application/json");
+        return res.end(JSON.stringify({ message: "response lost" }));
+      }
+      const amount = p.p_requested_amount ?? invoiceAmount;
+      value = {
+        settlementId: user.id,
+        acceptedAmount: amount,
+        gross: invoiceAmount,
+        paid: amount,
+        remaining: invoiceAmount - amount,
+        overpaid: 0,
+        status: amount === invoiceAmount ? "PAID" : "PARTIALLY_PAID",
+      };
+    }
+    if (path.endsWith("/create_chat_transaction")) {
+      writes.push({ ...p.p_transaction, operation: p.p_operation });
+      value = user.id;
+    }
     if (path.endsWith("/transactions") && req.method === "POST") {
       writes.push(p);
       console.log("Transaction", p.description, p.amount, p.payment_method);
@@ -91,6 +164,7 @@ const server = spawn(process.execPath, [".output/server/index.mjs"], {
   env: {
     ...process.env,
     AI_PROVIDER: "disabled",
+    PARTIAL_SETTLEMENT_SCHEMA_ENABLED: "true",
     SUPABASE_PUBLISHABLE_KEY: "sb_publishable_ci_placeholder",
     HOST: "127.0.0.1",
     PORT: "" + port,
@@ -198,7 +272,84 @@ try {
   if (writes.length || keys.size !== 1 || goal.saved_amount !== 100)
     throw Error("Unexpected financial write");
   console.log("PASS no insert in chat and only one goal contribution");
+  await page.waitForLoadState("networkidle");
+  await page.goto(origin + "/dashboard");
+  const openInvoice = page.getByRole("button", { name: "Registrar pagamento" });
+  const fullPayment = page.getByRole("button", { name: /Pagar.*100,00.*restantes/ });
+  await openInvoice.click();
+  await fullPayment.click();
+  await page.getByText(/Confira o Histórico antes de tentar outro pagamento/).waitFor();
+  await page.waitForLoadState("networkidle");
+  await page.reload();
+  await openInvoice.click();
+  await page.getByText(/Existe uma tentativa sem confirmação/).waitFor();
+  await fullPayment.click();
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  assert.equal(payments.length, 2);
+  assert.equal(payments[0].p_expected_remaining, 100);
+  assert.deepEqual(payments[0], payments[1]);
+  payments.length = 0;
+  console.log("PASS dashboard preserves confirmed remaining amount and key after reload");
+  await page.waitForLoadState("networkidle");
   await page.close();
+
+  // Exercise the production route, including serialization of pending confirmations.
+  chatFixture = true;
+  const send = async (text, id = crypto.randomUUID()) => {
+    const res = await fetch(origin + "/api/chat", {
+      method: "POST",
+      headers: {
+        origin,
+        authorization: "Bearer " + session.access_token,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ messages: [{ role: "user", id, parts: [{ type: "text", text }] }] }),
+    });
+    assert.equal(res.status, 200);
+    const response = await res.text();
+    assert.match(response, /text-delta/);
+    return response;
+  };
+  await send("Não confirmo, não apague meu último gasto");
+  await send("Não recebi 400 reais");
+  await send("Não gastei 20 reais no Pix");
+  assert.equal(writes.length, 0);
+  assert.equal(deletes.length, 0);
+  await send("Apague meu último gasto");
+  await send("Não confirmo, não apague meu último gasto");
+  await send("sim");
+  assert.equal(deletes.length, 0);
+  await send("Apague meu último gasto");
+  await send("Confirmo excluir o gasto de Mercado de R$ 100,00.");
+  await send("sim");
+  assert.equal(deletes.length, 1);
+  assert.equal(deletes[0].get("id"), "eq." + expense.id);
+  assert.equal(deletes[0].get("row_version"), "eq." + expense.row_version);
+  await send("Recebi R$1234,56 de salário", "salary");
+  await send("Recebi R$1234,56 de salário", "salary");
+  assert.deepEqual(
+    writes.map((w) => [w.amount, w.operation]),
+    [
+      [1234.56, "chat:salary"],
+      [1234.56, "chat:salary"],
+    ],
+  );
+  await send("Paguei 20 reais da fatura XP de agosto");
+  await send("Recebi 500 reais");
+  await send("sim");
+  await send("Paguei a fatura XP de agosto");
+  invoiceAmount = 150;
+  await send("sim");
+  assert.equal(payments.length, 0);
+  await send("Paguei 50 da fatura XP de agosto de 2026");
+  await send("sim");
+  assert.equal(payments.length, 1);
+  assert.equal(payments[0].p_requested_amount, 50);
+  await send("Paguei o restante da fatura do XP de agosto");
+  await send("sim");
+  assert.equal(payments.length, 2);
+  assert.equal(payments[1].p_expected_remaining, 150);
+  console.log("PASS chat writes, negation, versioned deletion and invoice confirmations");
 } finally {
   await browser.close();
   server.kill();

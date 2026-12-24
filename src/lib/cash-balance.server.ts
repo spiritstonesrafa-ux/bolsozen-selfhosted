@@ -1,3 +1,4 @@
+import { getLocalDateString } from "./local-date";
 import { readOrderedPages } from "./read-pages.server";
 import type { AuthedClient } from "@/lib/finance.server";
 import type { PaymentMethod } from "@/lib/payment-methods";
@@ -202,6 +203,7 @@ async function fetchAllPostCutoverTransactions(
       .select("kind, amount, payment_method, created_at", { count: "exact" })
       .eq("user_id", userId)
       .gte("created_at", activatedAt)
+      .lte("occurred_at", getLocalDateString())
       .order("created_at")
       .order("id")
       .range(start, end),

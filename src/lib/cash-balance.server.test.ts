@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   assertPostCutoverCashDate,
   calculateCashBalance,
@@ -274,6 +274,7 @@ describe("initial balance zero contract", () => {
             select: () => chain,
             eq: () => chain,
             gte: () => chain,
+            lte: () => chain,
             order: () => chain,
             range: (from: number, to: number) => {
               rangeStart = from;
@@ -304,4 +305,51 @@ describe("initial balance zero contract", () => {
       });
     },
   );
+});
+
+it("aplica receitas e despesas futuras apenas na virada do dia em São Paulo", async () => {
+  const rows = [
+    { kind: "expense", payment_method: "pix", amount: 50, occurred_at: "2026-12-25" },
+    { kind: "income", payment_method: null, amount: 80, occurred_at: "2026-12-26" },
+    { kind: "expense", payment_method: "credit_card", amount: 500, occurred_at: "2026-12-25" },
+  ];
+  const db = {
+    from(table: string) {
+      let through = "";
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        order: () => chain,
+        gte: (field: string, time: string) => {
+          expect(time).toEqual(settings.activated_at);
+          expect(field).toBe(table === "transactions" ? "created_at" : "paid_at");
+          return chain;
+        },
+        lte: (field: string, day: string) => {
+          expect(field).toBe("occurred_at");
+          through = day;
+          return chain;
+        },
+        maybeSingle: async () => ({ data: { ...settings, opening_balance: 100 }, error: null }),
+        range: async () => ({
+          data: table === "transactions" ? rows.filter((r) => r.occurred_at <= through) : [],
+          error: null,
+        }),
+      };
+      return chain;
+    },
+  } as never;
+  vi.useFakeTimers();
+  try {
+    for (const [when, balance] of [
+      ["2026-12-25T02:59:59Z", 100],
+      ["2026-12-25T03:00:00Z", 50],
+      ["2026-12-26T03:00:00Z", 130],
+    ] as const) {
+      vi.setSystemTime(new Date(when));
+      expect(await getCashBalance(db, "user-1")).toMatchObject({ balance });
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });

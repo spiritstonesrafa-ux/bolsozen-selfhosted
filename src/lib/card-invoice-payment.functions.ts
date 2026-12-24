@@ -7,6 +7,7 @@ const input = z.object({
   cardId: z.string().uuid(),
   billingDueDate: z.iso.date(),
   mode: z.enum(["SPECIFIC_AMOUNT", "REMAINING"]),
+  expectedRemaining: z.number().positive().nullable(),
   requestedAmount: z.union([z.number(), z.string()]).nullable(),
   idempotencyKey: z.string().uuid(),
 });
@@ -24,6 +25,7 @@ export const recordCardInvoicePaymentAction = createServerFn({ method: "POST" })
       cardId: data.cardId,
       billingDueDate: data.billingDueDate,
       mode: data.mode,
+      expectedRemaining: data.expectedRemaining,
       ...(data.requestedAmount === null ? {} : { requestedAmount: data.requestedAmount }),
       idempotencyKey: data.idempotencyKey,
     });

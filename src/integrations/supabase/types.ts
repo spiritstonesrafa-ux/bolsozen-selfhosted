@@ -175,6 +175,7 @@ export type Database = {
       };
       card_settlements: {
         Row: {
+          payment_mode: string | null;
           amount: number;
           billing_due_date: string;
           card_id: string;
@@ -429,6 +430,7 @@ export type Database = {
       };
       transactions: {
         Row: {
+          row_version: string;
           amount: number;
           category: string;
           commitment_id: string | null;
@@ -506,6 +508,10 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
+      create_chat_transaction: {
+        Args: { p_operation: string; p_transaction: Json };
+        Returns: string;
+      };
       finance_revision: { Args: Record<never, never>; Returns: string };
       apply_commitment_event: { Args: { p_request: Json }; Returns: Json };
       financial_history_page: {
@@ -570,7 +576,8 @@ export type Database = {
           p_card_id: string;
           p_idempotency_key: string;
           p_mode: string;
-          p_requested_amount: number | null;
+          p_requested_amount: number | string | null;
+          p_expected_remaining: number | null;
         };
         Returns: Json;
       };

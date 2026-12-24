@@ -1,3 +1,4 @@
+import { findPendingDeleteClarification } from "./zen-delete-clarification";
 import { readAllById } from "./read-pages.server";
 import { z } from "zod";
 import type { AuthedClient } from "@/lib/finance.server";
@@ -7,6 +8,7 @@ import { parseNaturalDate, type NaturalDateResult } from "@/lib/date-intent-pars
 import {
   extractFinancialAmount,
   extractFinancialAmounts,
+  hasInvalidMoney,
   parseFinancialAmount,
 } from "@/lib/financial-value-parser.server";
 import {
@@ -151,7 +153,14 @@ export type FinancialRouterResult =
       intent: FinancialRouterIntent;
       action: string;
       response: string;
-      data: { id?: string; commitmentId?: string; goalId?: string };
+      data: {
+        deleteVersion?: string;
+        deletePhrase?: string;
+        deleteDate?: string;
+        id?: string;
+        commitmentId?: string;
+        goalId?: string;
+      };
       skipLLM: true;
     }
   | FinancialAnalyticsResult
@@ -1060,7 +1069,6 @@ export async function routeFinancialIntent({
   cards = [],
   conversation = [],
   operationId = crypto.randomUUID(),
-  deleteTransactionId,
 }: {
   text: string;
   supabase: AuthedClient;
@@ -1068,13 +1076,37 @@ export async function routeFinancialIntent({
   cards?: CreditCard[];
   conversation?: ConversationMessage[];
   operationId?: string;
-  deleteTransactionId?: string;
 }): Promise<FinancialRouterResult> {
   const confirmation = /\s+confirmo nova compra[.!]?$/iu;
   const confirmed = confirmation.test(text.trim());
-  const normalized = text.trim().replace(confirmation, "");
+  const normalized = text
+    .trim()
+    .replace(confirmation, "")
+    .replace(
+      /^((?:gastei|paguei|comprei)\b.+?\b(?:pix|dinheiro|d[eé]bito))\s*,?\s+n[aã]o (?:no|em) (?:cart[aã]o|pix|dinheiro|d[eé]bito)[.!]?$/i,
+      "$1",
+    );
   const folded = fold(normalized);
   if (!normalized) return { handled: false, skipLLM: false };
+
+  if (
+    /\b(?:nao|nunca|jamais|nem)\b.*\b(?:gastei|comprei|passei|paguei|recebi|entrou|ganhei|caiu|abasteci|coloquei|quitei|abati|foi|era|confirmo|apag\w*|exclu\w*|remov\w*|delet\w*|cancel\w*|registr\w*|lanc\w*)\b/s.test(
+      folded,
+    ) ||
+    /^(?:nao|nunca|jamais)\b.*\d/s.test(folded)
+  ) {
+    return directResult(
+      "query_error",
+      "cancelled",
+      "Não alterei nada. Se quiser corrigir um lançamento, informe qual e o valor correto.",
+    );
+  }
+  if (hasInvalidMoney(normalized))
+    return directResult(
+      "query_error",
+      "ambiguous",
+      "Não reconheci o valor. Informe a quantia completa, por exemplo R$ 1.234,56.",
+    );
 
   // A time span is never a monetary value. Resolve it before any write path.
   const readQuestion =
@@ -1138,7 +1170,9 @@ export async function routeFinancialIntent({
       );
     }
   }
-  if (deleteTransactionId) return confirmDeleteTransactionById(supabase, deleteTransactionId);
+  const deletion = findPendingDeleteClarification(conversation, normalized);
+  if (deletion?.kind === "confirmation")
+    return confirmDeleteTransactionById(supabase, deletion.transactionId, deletion.version);
 
   // Recurrence creation must claim its own incomplete flow before budget,
   // query, or generic fallback routers can reinterpret words like
@@ -1185,12 +1219,24 @@ export async function routeFinancialIntent({
     return directResult(
       "query_error",
       "error",
-      "Não consegui consultar ou registrar essa fatura com segurança. Nenhum dado foi alterado.",
+      "Não consegui confirmar o resultado. Confira a fatura e o Histórico antes de tentar novamente.",
     );
   }
 
   try {
-    const deleteResult = await routeDeleteIntent({ text: normalized, supabase, userId });
+    if (/^(?:sim|confirmo|pode pagar|pode registrar)[.! ]*$/i.test(normalized)) {
+      return directResult(
+        "query_error",
+        "ambiguous",
+        "Confirmação vaga. Peça novamente a operação com a referência completa.",
+      );
+    }
+    const deleteResult = await routeDeleteIntent({
+      text: normalized,
+      supabase,
+      userId,
+      conversation,
+    });
     if (deleteResult) {
       console.info(
         "[FIN_ROUTER_DELETE_" +
@@ -2024,6 +2070,7 @@ export async function routeFinancialIntent({
     );
   }
   const result = await createTransaction(supabase, userId, {
+    operationId,
     kind,
     amount,
     category,

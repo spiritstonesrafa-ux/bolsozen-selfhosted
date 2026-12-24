@@ -1,3 +1,4 @@
+import { getLocalDateString, shiftCivilDate } from "./local-date";
 import { isPendingCancellation, wasPendingActionSuperseded } from "@/lib/pending-action-safety";
 
 export type DeleteConversationMessage = {
@@ -8,7 +9,7 @@ export type DeleteConversationMessage = {
 
 export type PendingDeleteResolution =
   | { kind: "pending"; combinedText: string }
-  | { kind: "confirmation"; transactionId: string }
+  | { kind: "confirmation"; transactionId: string; version: string }
   | { kind: "cancelled" }
   | null;
 
@@ -18,7 +19,9 @@ const DELETE_WORDS =
   /\b(?:apagar|apague|apaga|excluir|exclua|exclui|remover|remova|remove|deletar|delete|deleta)\b/i;
 const AMBIGUITY_RESPONSE = /mais de um lan[cç]amento correspondente/i;
 const DELETE_COMPLETED = /exclu[ií]|n[aã]o exclu[ií]|n[aã]o est[aá] mais dispon[ií]vel|mudou/i;
-const VAGUE_CONFIRMATION = /^\s*(?:sim|ok|pode|isso|beleza)\s*[.!]?\s*$/i;
+function confirmPhrase(text: string) {
+  return text.toLowerCase().replace(/\s+/g, "").replace(/[.!]$/, "");
+}
 
 function deleteTransactionId(metadata: unknown): string | null {
   if (!metadata || typeof metadata !== "object") return null;
@@ -57,12 +60,7 @@ export function findPendingDeleteClarification(
     ambiguityIndex > confirmation.index;
 
   const confirmationIsActive =
-    confirmation !== undefined &&
-    !hasNewerAmbiguity &&
-    !wasPendingActionSuperseded(messages, confirmation.index, currentIndex) &&
-    !previousMessages
-      .slice(confirmation.index + 1)
-      .some((message) => isPendingCancellation(message.text) || message.role === "assistant");
+    confirmation !== undefined && !hasNewerAmbiguity && confirmation.index === currentIndex - 1;
 
   const ambiguityIsActive =
     ambiguityIndex !== undefined &&
@@ -79,11 +77,25 @@ export function findPendingDeleteClarification(
   if (isPendingCancellation(current) && (confirmationIsActive || ambiguityIsActive)) {
     return { kind: "cancelled" };
   }
-  if (confirmationIsActive && confirmation && VAGUE_CONFIRMATION.test(current)) {
-    return {
-      kind: "confirmation",
-      transactionId: deleteTransactionId(confirmation.message.metadata)!,
-    };
+  if (confirmationIsActive && confirmation) {
+    const meta = confirmation.message.metadata as Record<string, unknown>;
+    const version = meta["deleteVersion"];
+    const phrase = meta["deletePhrase"];
+    const expires = meta["expiresAt"];
+    const dated =
+      meta["deleteDate"] === shiftCivilDate(getLocalDateString(), -1) &&
+      typeof phrase === "string" &&
+      confirmPhrase(current) === confirmPhrase(phrase + " de ontem");
+    if (
+      typeof version === "string" &&
+      typeof expires === "number" &&
+      expires > Date.now() &&
+      (/^(?:sim|confirmo)[.!]?$/i.test(current) ||
+        dated ||
+        (typeof phrase === "string" && confirmPhrase(current) === confirmPhrase(phrase)))
+    ) {
+      return { kind: "confirmation", transactionId: deleteTransactionId(meta)!, version };
+    }
   }
 
   if (ambiguityIndex === undefined || !ambiguityIsActive || !AMOUNT_FOLLOW_UP.test(current)) {

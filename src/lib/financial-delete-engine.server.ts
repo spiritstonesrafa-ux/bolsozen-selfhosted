@@ -1,23 +1,18 @@
 import type { AuthedClient } from "@/lib/finance.server";
-import type { TransactionRow } from "@/lib/transaction-edit.server";
 import type { FinancialGoal } from "@/lib/financial-goal-engine.server";
 import type { CommitmentRow } from "@/lib/commitments.server";
 
 export type DeleteOperation =
   { status: "ok"; id: string } | { status: "not_found" } | { status: "error"; message: string };
 
-export async function deleteTransaction(
-  supabase: AuthedClient,
-  row: TransactionRow,
-): Promise<DeleteOperation> {
-  const { data, error } = await supabase
+export async function deleteTransaction(supabase: AuthedClient, id: string, version: string) {
+  return supabase
     .from("transactions")
     .delete()
-    .eq("id", row.id)
-    .select("id")
+    .eq("id", id)
+    .eq("row_version", version)
+    .select("id, kind, category, amount")
     .maybeSingle();
-  if (error) return { status: "error", message: error.message };
-  return data?.id ? { status: "ok", id: String(data.id) } : { status: "not_found" };
 }
 
 export async function cancelRecurring(

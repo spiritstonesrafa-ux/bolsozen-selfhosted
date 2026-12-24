@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { getPayableInvoices, payableInvoiceSummary } from "./invoice-read-model.server";
 import { readOrderedPages } from "./read-pages.server";
 import type { AuthedClient } from "@/lib/finance.server";
@@ -9,9 +10,9 @@ import {
   type CardInvoicePaymentMode,
 } from "@/lib/card-invoice-payment.server";
 import { findCardsByReference, projectedInvoiceForDueDate } from "@/lib/projected-invoice.server";
-import { extractFinancialAmount } from "@/lib/financial-value-parser.server";
+import { extractFinancialAmounts, hasInvalidMoney } from "@/lib/financial-value-parser.server";
 
-import { isPendingCancellation, wasPendingActionSuperseded } from "@/lib/pending-action-safety";
+import { isPendingCancellation, CONFIRMATION_TTL_MS } from "@/lib/pending-action-safety";
 import { isAggregateCardPayableQuery } from "@/lib/financial-invoice-intent.server";
 
 export type ConversationMessage = {
@@ -35,6 +36,7 @@ export type SettlementIntentResult = {
   data: {
     mode?: CardInvoicePaymentMode;
     requestedAmount?: number | null;
+    expectedRemaining?: number;
     cardId?: string;
     billingDueDate?: string;
     idempotencyKey?: string;
@@ -49,12 +51,35 @@ type Candidate = {
   transactionCount: number;
 };
 
-type PendingSettlement = {
-  source: string;
-  idempotencyKey: string;
-  cardId?: string;
-  billingDueDate?: string;
-};
+const confirmationSchema = z.object({
+  settlementIdempotencyKey: z.string().uuid(),
+  settlementCardId: z.string().guid(),
+  settlementBillingDueDate: z.iso.date(),
+  settlementMode: z.enum(["REMAINING", "SPECIFIC_AMOUNT"]),
+  settlementAmount: z.number().positive(),
+  expiresAt: z.number(),
+});
+
+export function settlementMetadata(result: {
+  action: string;
+  data: SettlementIntentResult["data"];
+}) {
+  const { idempotencyKey, cardId, billingDueDate, mode, requestedAmount, expectedRemaining } =
+    result.data;
+  if (!idempotencyKey) return undefined;
+  return {
+    settlementIdempotencyKey: idempotencyKey,
+    settlementCardId: cardId,
+    settlementBillingDueDate: billingDueDate,
+    ...(result.action === "confirmation"
+      ? {
+          settlementMode: mode,
+          settlementAmount: mode === "REMAINING" ? expectedRemaining : requestedAmount,
+          expiresAt: Date.now() + CONFIRMATION_TTL_MS,
+        }
+      : {}),
+  };
+}
 
 type RecentSettlementContext = {
   source: string;
@@ -157,9 +182,26 @@ function requestedMonth(folded: string): number | null {
   return index < 0 ? null : index + 1;
 }
 
-function amountFromText(text: string): number | null {
-  const amount = extractFinancialAmount(text);
-  return amount == null ? null : Math.round(amount * 100) / 100;
+const MONTH_YEAR = new RegExp("\\b(?:" + MONTHS.join("|") + ")\\s+(?:de\\s+)?(\\d{4})\\b");
+function paymentAmounts(text: string, cardName: string) {
+  const cleaned = fold(text)
+    .replace(fold(cardName), " ")
+    .replace(MONTH_YEAR, " ")
+    .replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, " ")
+    .replace(/\bvence(?:m|u)?\s+(?:dia\s+)?\d{1,2}\b/g, " ");
+  return extractFinancialAmounts(cleaned);
+}
+
+// Only fall back to the sole card when the message actually omits the name.
+function hasUnmatchedCardName(text: string) {
+  const rest = fold(text)
+    .replace(new RegExp("\\b(?:" + MONTHS.join("|") + ")\\b", "g"), " ")
+    .replace(
+      /\b(?:da|do|de|meu|minha|a|o|no|na|em|por|para|cartao|fatura|credito|saldo|restante|valor|total|inteira|toda|parte|parcial|parcialmente|pagamento|dia|vence|venceu|vencimento|que|reais?|hoje|ontem|este|esse|mes|passado|atual|r)\b/g,
+      " ",
+    )
+    .replace(/[^a-z]/g, "");
+  return rest.length > 0;
 }
 
 function isRemainingRequest(folded: string): boolean {
@@ -168,40 +210,28 @@ function isRemainingRequest(folded: string): boolean {
   );
 }
 
-function metadataKey(metadata: unknown): string | null {
-  if (!metadata || typeof metadata !== "object") return null;
-  const value = (metadata as Record<string, unknown>)["settlementIdempotencyKey"];
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
-function originalPaymentRequest(messages: ConversationMessage[]): PendingSettlement | null {
-  const current = messages[messages.length - 1];
+function originalPaymentRequest(messages: ConversationMessage[], text: string) {
+  if (!isConfirmation(text) && !isPendingCancellation(text)) return null;
+  // The persisted history includes the current message. Other callers pass only prior turns.
+  const last = messages.at(-1);
+  const index =
+    messages.length - (last?.role === "user" && last.text.trim() === text.trim() ? 2 : 1);
+  const assistant = messages[index];
+  const user = messages[index - 1];
   if (
-    !current ||
-    current.role !== "user" ||
-    (!isConfirmation(current.text) && !isPendingCancellation(current.text))
+    assistant?.role !== "assistant" ||
+    user?.role !== "user" ||
+    !/registrar (?:o pagamento|pagamento)|confirma.*pagamento da fatura/i.test(assistant.text)
   )
     return null;
-  const assistant = messages
-    .slice(0, -1)
-    .map((message, index) => ({ message, index }))
-    .reverse()
-    .find(
-      ({ message }) =>
-        message.role === "assistant" &&
-        /registrar (?:o pagamento|pagamento)|confirma.*pagamento da fatura/i.test(message.text),
-    );
-  if (!assistant || wasPendingActionSuperseded(messages, assistant.index, messages.length - 1))
-    return null;
-  const source = messages
-    .slice(0, assistant.index)
-    .reverse()
-    .find((message) => message.role === "user")?.text;
-  if (!source) return null;
+  const parsed = confirmationSchema.safeParse(assistant.metadata);
+  const meta = parsed.success && parsed.data.expiresAt > Date.now() ? parsed.data : null;
   return {
-    source,
-    idempotencyKey: metadataKey(assistant.message.metadata) ?? crypto.randomUUID(),
-    ...(settlementContextMetadata(assistant.message.metadata) ?? {}),
+    source: user.text,
+    meta,
+    ...(meta
+      ? { cardId: meta.settlementCardId, billingDueDate: meta.settlementBillingDueDate }
+      : {}),
   };
 }
 
@@ -252,9 +282,19 @@ async function invoiceCandidates(
     ...new Set((data ?? []).map((row) => row.billing_due_date).filter(Boolean)),
   ] as string[];
   const month = requestedMonth(folded);
+  const date = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/.exec(folded);
+  const year =
+    MONTH_YEAR.exec(folded)?.[1] ?? (date?.[3]?.length === 2 ? "20" + date[3] : date?.[3]);
   const day = requestedDay(folded);
   const candidates = await Promise.all(
     dates.map(async (dueDate) => {
+      if (year && dueDate.slice(0, 4) !== year) return null;
+      if (
+        date &&
+        (Number(date[1]) !== Number(dueDate.slice(8, 10)) ||
+          Number(date[2]) !== Number(dueDate.slice(5, 7)))
+      )
+        return null;
       if (month && Number(dueDate.slice(5, 7)) !== month) return null;
       if (day && Number(dueDate.slice(8, 10)) !== day) return null;
       const projected = await projectedInvoiceForDueDate(supabase, userId, card, dueDate);
@@ -291,17 +331,34 @@ async function resolveCandidates(
   const cards = await listCreditCards(supabase, { includeInactive: true });
   if (recentTarget?.cardId && recentTarget.billingDueDate) {
     const card = cards.find((item) => item.id === recentTarget.cardId);
-    if (card) {
-      const candidates = await invoiceCandidates(supabase, userId, card, text);
-      return {
-        cards: [card],
-        candidates: candidates.filter(
-          (candidate) => candidate.dueDate === recentTarget.billingDueDate,
-        ),
-      };
-    }
+    if (!card) return { cards: [], candidates: [] };
+    const candidates = await invoiceCandidates(supabase, userId, card, text);
+    return {
+      cards: [card],
+      candidates: candidates.filter(
+        (candidate) => candidate.dueDate === recentTarget.billingDueDate,
+      ),
+    };
   }
-  const referenced = findCardsByReference(text, cards);
+  const words = (value: string) =>
+    " " +
+    fold(value)
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim() +
+    " ";
+  const referenced = findCardsByReference(text, cards).filter((card) =>
+    words(text).includes(words(card.name)),
+  );
+  if (
+    !referenced.length &&
+    hasUnmatchedCardName(
+      text
+        .split(/\b(?:fatura|cart[aã]o)\b/i)
+        .slice(1)
+        .join(" "),
+    )
+  )
+    return { cards: [], candidates: [] };
   const selected = referenced.length ? referenced : cards;
   const candidates = (
     await Promise.all(selected.map((card) => invoiceCandidates(supabase, userId, card, text)))
@@ -343,7 +400,7 @@ export async function routeSettlementIntent({
   conversation?: ConversationMessage[];
 }): Promise<SettlementIntentResult | null> {
   const folded = fold(text);
-  const pending = originalPaymentRequest([...conversation, { role: "user", text }]);
+  const pending = originalPaymentRequest(conversation, text);
   const recent = recentSettlementContext(conversation);
   const shortFollowUp = isShortPaymentFollowUp(text) && !hasCardInvoiceReference(folded);
   const canUseRecent =
@@ -372,6 +429,13 @@ export async function routeSettlementIntent({
     return result("settle_card_invoice", "cancelled", "Tudo bem, não registrei o pagamento.");
   }
 
+  if (pending && !pending.meta && process.env["PARTIAL_SETTLEMENT_SCHEMA_ENABLED"] === "true") {
+    return result(
+      "settle_card_invoice",
+      "clarification",
+      "Confirmação expirada ou incompleta. Peça o pagamento novamente.",
+    );
+  }
   if (
     isAggregateCardPayableQuery(source) &&
     !requestedMonth(sourceFolded) &&
@@ -400,6 +464,12 @@ export async function routeSettlementIntent({
     source,
     pending?.cardId && pending.billingDueDate ? pending : canUseRecent ? recent : null,
   );
+  if (!resolved.cards.length && !query)
+    return result(
+      "settle_card_invoice",
+      "clarification",
+      "Não encontrei esse cartão. Qual cartão cadastrado você quer usar?",
+    );
   const explicitCard = findCardsByReference(source, resolved.cards);
   if (
     resolved.cards.length > 1 &&
@@ -468,9 +538,40 @@ export async function routeSettlementIntent({
     );
   }
 
-  const amount = amountFromText(text) ?? amountFromText(source);
+  const amounts = paymentAmounts(text, candidate.card.name);
+  const amount =
+    pending?.meta?.settlementMode === "SPECIFIC_AMOUNT"
+      ? pending.meta.settlementAmount
+      : amounts[0];
+  if (
+    !pending &&
+    (hasInvalidMoney(text) ||
+      amounts.length > 1 ||
+      (amount != null && (amount <= 0 || isRemainingRequest(folded))) ||
+      (amount == null &&
+        (/\b(?:parte|parcial|parcialmente|abati|entrada|minimo)\b/.test(folded) ||
+          (!isRemainingRequest(folded) &&
+            !/\b(?:paguei|quitei)\s+(?:(?:a|minha|o|meu)\s+)*(?:fatura|cartao)\b/.test(folded)))))
+  ) {
+    return result(
+      "settle_card_invoice",
+      "clarification",
+      "Qual foi o valor pago nessa fatura? Informe um único valor em reais.",
+    );
+  }
   const mode: CardInvoicePaymentMode =
-    amount != null && !isRemainingRequest(sourceFolded) ? "SPECIFIC_AMOUNT" : "REMAINING";
+    pending?.meta?.settlementMode ?? (amount != null ? "SPECIFIC_AMOUNT" : "REMAINING");
+  if (
+    pending?.meta &&
+    mode === "REMAINING" &&
+    pending.meta.settlementAmount !== candidate.summary.remaining
+  ) {
+    return result(
+      "settle_card_invoice",
+      "clarification",
+      "O saldo restante mudou. Confira a fatura e peça o pagamento novamente.",
+    );
+  }
   if (mode === "SPECIFIC_AMOUNT" && amount! > candidate.summary.remaining) {
     return result(
       "settle_card_invoice",
@@ -487,7 +588,7 @@ export async function routeSettlementIntent({
     );
   }
 
-  const key = pending?.idempotencyKey ?? crypto.randomUUID();
+  const key = pending?.meta?.settlementIdempotencyKey ?? crypto.randomUUID();
   const confirmation =
     mode === "REMAINING"
       ? `Registrar o pagamento do saldo restante de ${money(candidate.summary.remaining)} da fatura do ${candidate.card.name}, com vencimento em ${dateLabel(candidate.dueDate)}?`
@@ -495,7 +596,8 @@ export async function routeSettlementIntent({
   if (!pending) {
     return result("settle_card_invoice", "confirmation", confirmation, {
       mode,
-      requestedAmount: mode === "SPECIFIC_AMOUNT" ? amount : null,
+      requestedAmount: mode === "SPECIFIC_AMOUNT" ? amount! : null,
+      expectedRemaining: candidate.summary.remaining,
       cardId: candidate.card.id,
       billingDueDate: candidate.dueDate,
       idempotencyKey: key,
@@ -518,6 +620,7 @@ export async function routeSettlementIntent({
             cardId: candidate.card.id,
             billingDueDate: candidate.dueDate,
             mode,
+            expectedRemaining: pending.meta?.settlementAmount ?? null,
             idempotencyKey: key,
           },
     );
@@ -553,8 +656,9 @@ export async function routeSettlementIntent({
     }
     throw error;
   }
-  const success =
-    payment.remaining > 0
+  const success = payment.idempotentReplay
+    ? "Este pagamento já estava registrado. Nenhuma nova baixa foi feita."
+    : payment.remaining > 0
       ? `Pagamento de ${money(payment.acceptedAmount)} registrado. Ainda faltam ${money(payment.remaining)} nessa fatura.`
       : `Pagamento registrado. A fatura do ${candidate.card.name} está paga.`;
   return result("settle_card_invoice", "write", success, {

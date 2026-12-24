@@ -25,12 +25,20 @@ function isInstallmentCount(text: string, index: number, length: number): boolea
   return /(?:^|\s)x\s*$/i.test(before) || /^\s*(?:x|vezes|parcelas?)\b/i.test(after);
 }
 
+// Consume the full monetary token before interpreting decimal and thousands separators.
+const EXPLICIT_MONEY = /r\$\s*(\d+(?:[.,]\d+)*)|(?<![\d.,])(\d+(?:[.,]\d+)*)\s*(?:reais?|rs?)\b/gi;
+export function hasInvalidMoney(text: string): boolean {
+  return [...text.matchAll(EXPLICIT_MONEY)].some(
+    (match) =>
+      !/^(?:\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)$/.test(match[1] ?? match[2]!),
+  );
+}
+
 export function extractFinancialAmounts(text: string): number[] {
-  const explicit = [
-    ...text.matchAll(
-      /(?:r\$\s*)(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)|\b(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais?|rs?)\b/gi,
-    ),
-  ].map((match) => parseAmount(match[1] ?? match[2]!));
+  if (hasInvalidMoney(text)) return [];
+  const explicit = [...text.matchAll(EXPLICIT_MONEY)].map((match) =>
+    parseAmount(match[1] ?? match[2]!),
+  );
   if (explicit.length) return explicit;
 
   return [...text.matchAll(/\b\d+(?:[.,]\d{1,2})?\b/g)]

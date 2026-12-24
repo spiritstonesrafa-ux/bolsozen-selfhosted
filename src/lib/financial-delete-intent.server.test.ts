@@ -146,3 +146,21 @@ describe("destructive transaction target resolution", () => {
     expect(result).toMatchObject({ intent: "delete_transaction", action: "not_found" });
   });
 });
+
+it("nunca apaga um lançamento por uma frase avulsa, mesmo com 'confirmo'", async () => {
+  const db = supabaseFor([row("t1", 100, "2026-08-18T10:00:00Z")]);
+  expect(
+    await routeDeleteIntent({
+      text: "Não confirmo, não apague meu último gasto",
+      supabase: db,
+      userId: "u",
+    }),
+  ).toMatchObject({ action: "cancelled" });
+  expect(
+    await routeDeleteIntent({
+      text: "Confirmo, apague meu último gasto",
+      supabase: db,
+      userId: "u",
+    }),
+  ).toMatchObject({ action: "confirm_required" });
+});

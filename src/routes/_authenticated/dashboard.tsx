@@ -237,7 +237,20 @@ function CashAndInvoices({
     DashboardMonthlyViewModel["invoices"][number] | null
   >(null);
   const [paymentAmount, setPaymentAmount] = useState("");
+  const { user } = Route.useRouteContext();
   const [paymentKey, setPaymentKey] = useState<string | null>(null);
+  const paymentStorageKey = (invoice: DashboardMonthlyViewModel["invoices"][number]) =>
+    ["bolsozen:pending-invoice", user.id, invoice.cardId, invoice.billingDueDate].join(":");
+  function saveAttempt(key: string | null) {
+    if (!paymentTarget) return;
+    try {
+      const storageKey = paymentStorageKey(paymentTarget);
+      if (key) sessionStorage.setItem(storageKey, key);
+      else sessionStorage.removeItem(storageKey);
+    } catch {
+      // In storage-restricted browsers the open dialog still retains the key.
+    }
+  }
   const [paymentError, setPaymentError] = useState("");
   const activation = useMutation({
     mutationFn: () => activate({ data: { openingBalance: parseMoneyInput(openingBalance) } }),
@@ -261,22 +274,29 @@ function CashAndInvoices({
           ? validateSpecificPayment(paymentAmount, paymentTarget.remainingAmount)
           : { valid: true as const, amount: null };
       if (!validation.valid) throw new Error(validation.message);
+      saveAttempt(paymentKey);
       return recordPayment({
         data: {
           cardId: paymentTarget.cardId,
           billingDueDate: paymentTarget.billingDueDate,
           mode,
           requestedAmount: validation.amount,
+          expectedRemaining: mode === "REMAINING" ? paymentTarget.remainingAmount : null,
           idempotencyKey: paymentKey,
         },
       });
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
+      saveAttempt(null);
       setPaymentTarget(null);
       setPaymentAmount("");
       setPaymentKey(null);
       setPaymentError("");
-      toast.success("Pagamento da fatura registrado.");
+      toast.success(
+        result.idempotentReplay
+          ? "Pagamento já registrado. Nenhuma nova baixa foi feita."
+          : "Pagamento da fatura registrado.",
+      );
       queryClient.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics });
       queryClient.invalidateQueries({ queryKey: queryKeys.transactions });
       queryClient.invalidateQueries({ queryKey: queryKeys.cardInvoice });
@@ -284,7 +304,18 @@ function CashAndInvoices({
     onError: (error) => {
       const message = error instanceof Error ? error.message : "";
       void queryClient.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics });
-      setPaymentError(message.includes("saldo restante") ? message : "");
+      if (/saldo restante mudou|idempotência|não há saldo/i.test(message)) {
+        saveAttempt(null);
+        setPaymentTarget(null);
+        setPaymentKey(null);
+        toast.error("A fatura mudou. Confira os pagamentos e confirme o valor atualizado.");
+        return;
+      }
+      setPaymentError(
+        /saldo restante|Informe um valor|valor não pode/i.test(message)
+          ? message
+          : "Confira o Histórico antes de tentar outro pagamento. Para repetir a tentativa, use o mesmo valor e modalidade.",
+      );
       if (message.includes("PARTIAL_SETTLEMENT_SCHEMA_UNAVAILABLE"))
         toast.message("O registro de pagamentos de faturas está desativado.");
       else if (message.includes("saldo restante")) toast.error(message);
@@ -294,8 +325,18 @@ function CashAndInvoices({
   const openPayment = (invoice: DashboardMonthlyViewModel["invoices"][number]) => {
     setPaymentTarget(invoice);
     setPaymentAmount("");
-    setPaymentKey(globalThis.crypto.randomUUID());
-    setPaymentError("");
+    let pending: string | null = null;
+    try {
+      pending = sessionStorage.getItem(paymentStorageKey(invoice));
+    } catch {
+      /* storage unavailable */
+    }
+    setPaymentKey(pending ?? globalThis.crypto.randomUUID());
+    setPaymentError(
+      pending
+        ? "Existe uma tentativa sem confirmação. Confira o Histórico ou repita o mesmo pagamento."
+        : "",
+    );
   };
   const closePayment = () => {
     if (payment.isPending) return;

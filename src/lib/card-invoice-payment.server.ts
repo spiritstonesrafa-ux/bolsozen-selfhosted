@@ -17,6 +17,7 @@ export type CardInvoicePaymentRequest = {
   billingDueDate: string;
   mode: CardInvoicePaymentMode;
   requestedAmount?: number | string;
+  expectedRemaining?: number | null;
   idempotencyKey: string;
 };
 
@@ -126,16 +127,19 @@ export async function recordCardInvoicePayment(
   }
   if (!request.idempotencyKey) throw new Error("Chave de idempotência necessária.");
 
-  const { data, error } = await supabase.rpc(
-    "record_card_invoice_payment" as never,
-    {
-      p_card_id: request.cardId,
-      p_billing_due_date: request.billingDueDate,
-      p_mode: request.mode,
-      p_requested_amount: request.requestedAmount ?? null,
-      p_idempotency_key: request.idempotencyKey ?? null,
-    } as never,
-  );
-  if (error) throw error;
+  if (
+    request.mode === "REMAINING" &&
+    (request.expectedRemaining == null || cents(request.expectedRemaining) <= 0)
+  )
+    throw new Error("Atualize a fatura e confirme o saldo restante.");
+  const { data, error } = await supabase.rpc("record_card_invoice_payment", {
+    p_card_id: request.cardId,
+    p_billing_due_date: request.billingDueDate,
+    p_mode: request.mode,
+    p_requested_amount: request.requestedAmount ?? null,
+    p_expected_remaining: request.expectedRemaining ?? null,
+    p_idempotency_key: request.idempotencyKey ?? null,
+  });
+  if (error) throw new Error(error.message);
   return parseRpcResult(data);
 }

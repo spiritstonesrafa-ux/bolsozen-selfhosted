@@ -137,10 +137,18 @@ function mockSupabase(options: { latestTransaction?: Record<string, unknown> } =
         _name: string,
         {
           p_request: r,
+          p_transaction,
+          p_operation,
         }: {
+          p_transaction?: Record<string, unknown>;
+          p_operation?: string;
           p_request: { purchase: Record<string, unknown>; transaction?: Record<string, unknown> };
         },
       ) {
+        if (_name === "create_chat_transaction" && p_transaction) {
+          inserts.push({ ...p_transaction, operation_id: p_operation });
+          return { data: "transaction-1", error: null };
+        }
         const replayed = inserts.some((x) => x["operation_id"] === r.purchase["operation_id"]);
         if (!replayed) {
           inserts.push(r.purchase);
@@ -749,4 +757,70 @@ it("does not rewrite the historical cycle for a payment already selected", async
   });
   expect(result).toMatchObject({ intent: "edit_transaction_payment" });
   expect(mock.updates()).toBe(0);
+});
+
+describe("Integridade das escritas pelo chat", () => {
+  it.each([
+    ["Recebi R$1234,56 de salário", 1234.56],
+    ["Recebi R$ 3200", 3200],
+    ["Gastei R$ 12.50 no pix", 12.5],
+    ["Gastei R$ 1.234,56 no pix", 1234.56],
+    ["Recebi 1234,56 reais", 1234.56],
+  ] as const)("envia o valor completo ao banco em %s", async (text, amount) => {
+    const { supabase, inserts } = mockSupabase();
+    const response = await routeFinancialIntent({
+      text,
+      supabase,
+      userId: "user-1",
+      operationId: "chat:mensagem",
+    });
+    expect(response).toMatchObject({
+      handled: true,
+      action: "create",
+      data: { id: "transaction-1" },
+    });
+    expect(inserts).toEqual([expect.objectContaining({ amount, operation_id: "chat:mensagem" })]);
+  });
+  it.each([
+    "Não gastei 20 reais no Pix",
+    "Não recebi 400 reais",
+    "Ainda não recebi meu salário de R$ 3.200",
+    "não foi 20, foi 30",
+    "Gastei R$ 12,543 no Pix",
+    "Recebi R$ 1.23.456",
+    "Não confirmo, não apague meu último gasto",
+  ])("não escreve nem delega à IA em %s", async (text) => {
+    const db = mockSupabase({ latestTransaction: editableLatestTransaction() });
+    expect(
+      await routeFinancialIntent({ text, supabase: db.supabase, userId: "user-1" }),
+    ).toMatchObject({
+      handled: true,
+      skipLLM: true,
+      action: expect.stringMatching(/cancelled|ambiguous/),
+    });
+    expect(db.inserts).toHaveLength(0);
+    expect(db.updates()).toBe(0);
+  });
+  it("distingue a negação da forma de pagamento", async () => {
+    const db = mockSupabase();
+    await routeFinancialIntent({
+      text: "Gastei 20 no Pix, não no cartão",
+      supabase: db.supabase,
+      userId: "u",
+      cards,
+    });
+    expect(db.inserts).toEqual([expect.objectContaining({ amount: 20, payment_method: "pix" })]);
+  });
+  it("preserva a chave da mensagem em cada reenvio", async () => {
+    const db = mockSupabase();
+    for (const operationId of ["chat:A", "chat:A", "chat:B"]) {
+      await routeFinancialIntent({
+        text: "Gastei 42 reais no almoço e paguei em dinheiro.",
+        operationId,
+        supabase: db.supabase,
+        userId: "user-1",
+      });
+    }
+    expect(db.inserts.map((item) => item["operation_id"])).toEqual(["chat:A", "chat:A", "chat:B"]);
+  });
 });

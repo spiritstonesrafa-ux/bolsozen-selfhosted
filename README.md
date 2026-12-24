@@ -167,7 +167,7 @@ A aplicação ficará disponível em [http://localhost:3000](http://localhost:30
 
 ### Banco de dados (Supabase)
 
-Todas as **22 migrations SQL** (tabelas, policies RLS otimizadas, RPCs de fatura/agendamento e índices) estão versionadas em `supabase/migrations/` e devem ser aplicadas em ordem cronológica no seu projeto Supabase.
+Todas as **migrações SQL** (tabelas, policies RLS otimizadas, RPCs de fatura/agendamento e índices) estão versionadas em `supabase/migrations/` e devem ser aplicadas em ordem cronológica no seu projeto Supabase.
 
 Para habilitar o botão **Continuar com Google**:
 
@@ -176,7 +176,7 @@ Para habilitar o botão **Continuar com Google**:
 
 ### Integridade financeira
 
-A versão revisada requer as migrações `20261222170000_financial_integrity.sql` e `20261222183000_financial_retries.sql` antes da atualização do aplicativo. As regras de caixa, parcelas, faturas e metas estão em [Decisões da auditoria](DECISOES-AUDITORIA.md).
+Aplique as migrações em ordem até `20261224160000_chat_and_payment_integrity.sql` antes de iniciar esta versão. A última migração cria os recibos de mensagens, adiciona a versão de cada lançamento e substitui a assinatura da função de pagamento. Atualize banco e aplicação na mesma janela de manutenção, pois a assinatura antiga de cinco argumentos deixa de existir. As regras de caixa, parcelas, faturas e metas estão em [Decisões da auditoria](DECISOES-AUDITORIA.md).
 
 Para testar SQL, use **somente um cluster PostgreSQL local descartável**. O teste cria um banco com nome aleatório, simula a autenticação e abre duas conexões. Ele cria os papéis de teste se necessário e deixa o banco disponível para inspeção. As duas migrações de integração com o agendador ficam fora deste teste. Instale as dependências com `npm ci --prefix tests/postgres --ignore-scripts`, configure `BOLSOZEN_TEST_PG_PORT` para a porta desse cluster e rode `node tests/postgres/financial-integrity.mjs`. O servidor deve aceitar a conexão do usuário local `postgres` com permissão de criar bancos e papéis.
 
@@ -208,7 +208,7 @@ Configure as seguintes variáveis de ambiente na Vercel (`production` e `preview
 ```text
 src/routes/          rotas, páginas e endpoints (inclui /api/chat e /api/health)
 src/lib/             regras de domínio, roteador determinístico e serviços server-side
-supabase/migrations/ 22 migrations SQL versionadas com RLS otimizado
+supabase/migrations/ Migrações SQL versionadas com RLS otimizado
 e2e/                 cenários Playwright e infraestrutura de isolamento multiplataforma
 .github/workflows/   pipeline CI (typecheck, lint, testes unitários e build)
 ```
@@ -242,6 +242,6 @@ Desenvolvido por **Rafael** — estudante de Análise e Desenvolvimento de Siste
 
 ## Pagamentos de faturas e atualização do banco
 
-Aplique em ordem as migrações do projeto, incluindo `20260819090000_partial_card_settlement_foundation.sql`, `20261222170000_financial_integrity.sql` e `20261222183000_financial_retries.sql`, primeiro em um banco descartável. A aplicação usa as funções `finance_revision` e `apply_commitment_event` da última migração.
+Valide todas as migrações primeiro em um banco descartável. A quitação exige o saldo exibido na confirmação. Pagamentos parciais continuam usando o valor informado. Para pagamentos anteriores à migração, o sistema mantém os valores existentes e rejeita a reutilização de chaves cuja modalidade não pode ser comprovada.
 
 O registro de pagamentos integrais e parciais vem desativado no exemplo. Após validar `record_card_invoice_payment` com um usuário de teste, defina `PARTIAL_SETTLEMENT_SCHEMA_ENABLED=true` no ambiente do servidor e reinicie a aplicação. Com `false` ou sem a variável, painel e chat permitem consultas e informam que o registro está indisponível. A variável não deve receber o prefixo VITE_.

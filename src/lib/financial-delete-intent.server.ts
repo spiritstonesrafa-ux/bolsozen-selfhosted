@@ -25,14 +25,20 @@ export type DeleteIntentResult = {
   intent: DeleteIntentName;
   action: "confirm_required" | "confirmed" | "ambiguous" | "not_found" | "error" | "cancelled";
   response: string;
-  data: { id?: string; commitmentId?: string; goalId?: string };
+  data: {
+    deleteVersion?: string;
+    deletePhrase?: string;
+    deleteDate?: string;
+    id?: string;
+    commitmentId?: string;
+    goalId?: string;
+  };
   skipLLM: true;
 };
 
 const DELETE_WORDS =
   /\b(?:apagar|apague|apaga|excluir|exclua|exclui|remover|remova|remove|deletar|delete|deleta)\b/i;
-const CONFIRM_WORDS =
-  /\bconfirmo\b.*\b(?:apague|apaga|exclua|exclui|remova|remove|cancele|cancelar)\b/i;
+const CONFIRM_WORDS = /^confirmo\s+(?:excluir|cancelar)\s+.+$/i;
 const CANCEL_WORDS = /\b(?:cancelar|cancele|cancela|remov[ae]|exclu[ia])\b/i;
 const VAGUE_CONFIRMATION = /^\s*(?:sim|ok|pode|isso|beleza)\s*[.!]?\s*$/i;
 const TRANSACTION_WORDS =
@@ -203,65 +209,51 @@ async function transactionIntent(
     );
   const row = resolution.row;
   const summary = `${row.description || row.category} \u2014 ${money(Number(row.amount))} \u2014 ${row.occurred_at}`;
-  if (!isExplicitConfirmation(text))
-    return direct(
-      "delete_transaction",
-      "confirm_required",
-      `Encontrei este lan\u00e7amento: ${summary}. A exclus\u00e3o \u00e9 permanente. Para confirmar, diga: "Confirmo excluir o gasto de ${row.category} de ${money(Number(row.amount))}."`,
-      { id: row.id },
-    );
-  const result = await deleteTransaction(supabase, row);
-  if (result.status === "error")
-    return direct(
-      "delete_transaction",
-      "error",
-      "N\u00e3o consegui concluir a exclus\u00e3o. Nenhum dado foi confirmado como removido.",
-    );
-  if (result.status === "not_found")
-    return direct(
-      "delete_transaction",
-      "not_found",
-      "O lan\u00e7amento mudou ou n\u00e3o est\u00e1 mais dispon\u00edvel. Pe\u00e7a a exclus\u00e3o novamente.",
-    );
+  const phrase = `Confirmo excluir ${row.kind === "income" ? "a receita" : "o gasto"} de ${row.category} de ${money(Number(row.amount))}`;
   return direct(
     "delete_transaction",
-    "confirmed",
-    `Exclu\u00ed o ${row.kind === "income" ? "receita" : "gasto"} de ${row.category} de ${money(Number(row.amount))}.`,
-    { id: result.id },
+    "confirm_required",
+    `Encontrei este lançamento: ${summary}. A exclusão é permanente. Para confirmar, diga: "${phrase}."`,
+    {
+      id: row.id,
+      ...(row.row_version ? { deleteVersion: row.row_version } : {}),
+      deletePhrase: phrase,
+      deleteDate: row.occurred_at,
+    },
   );
 }
 
 export async function confirmDeleteTransactionById(
   supabase: AuthedClient,
   transactionId: string,
+  version: string,
 ): Promise<DeleteIntentResult> {
-  const { data, error } = await supabase
-    .from("transactions")
-    .select("id, kind, amount, category, description, occurred_at, commitment_id")
-    .eq("id", transactionId)
-    .maybeSingle();
-  if (error || !data)
+  const { data, error } = await deleteTransaction(supabase, transactionId, version);
+  if (error)
+    return direct(
+      "delete_transaction",
+      "error",
+      "Não consegui concluir a exclusão. Nenhum dado foi confirmado como removido.",
+    );
+  if (!data)
     return direct(
       "delete_transaction",
       "not_found",
       "O lançamento mudou ou não está mais disponível. Peça a exclusão novamente.",
     );
-  const result = await deleteTransaction(supabase, data as never);
-  if (result.status !== "ok")
-    return direct(
-      "delete_transaction",
-      result.status === "error" ? "error" : "not_found",
-      "Não consegui concluir a exclusão. Nenhum dado foi confirmado como removido.",
-    );
   return direct(
     "delete_transaction",
     "confirmed",
-    `Excluí o ${data.kind === "income" ? "receita" : "gasto"} de ${data.category} de ${money(Number(data.amount))}.`,
-    { id: result.id },
+    `Excluí ${data.kind === "income" ? "a receita" : "o gasto"} de ${data.category} de ${money(Number(data.amount))}.`,
+    { id: data.id },
   );
 }
 
-async function recurringIntent(text: string, supabase: AuthedClient): Promise<DeleteIntentResult> {
+async function recurringIntent(
+  text: string,
+  supabase: AuthedClient,
+  confirmedId?: string,
+): Promise<DeleteIntentResult> {
   const reference = recurringReference(text);
   const resolution = await resolveRecurring(supabase, reference);
   const failure = recurringResolutionMessage(resolution, reference);
@@ -274,13 +266,13 @@ async function recurringIntent(text: string, supabase: AuthedClient): Promise<De
   if (resolution.status !== "resolved")
     return direct("cancel_recurring", "not_found", "N\u00e3o encontrei essa recorr\u00eancia.");
   const row = resolution.row;
-  if (!isExplicitConfirmation(text)) {
+  if (confirmedId !== row.id) {
     const due = row.due_day ? `, vencimento dia ${row.due_day}` : "";
     return direct(
       "cancel_recurring",
       "confirm_required",
       `Voc\u00ea quer cancelar a recorr\u00eancia ${row.description} de ${money(Number(row.amount))}${due}? As transa\u00e7\u00f5es j\u00e1 registradas no Hist\u00f3rico ser\u00e3o mantidas. Para confirmar, diga: "Confirmo cancelar ${row.description}."`,
-      { commitmentId: row.id },
+      { commitmentId: row.id, deletePhrase: "Confirmo cancelar " + row.description },
     );
   }
   const result = await cancelRecurring(supabase, row);
@@ -308,6 +300,7 @@ async function goalIntent(
   text: string,
   supabase: AuthedClient,
   userId: string,
+  confirmedId?: string,
 ): Promise<DeleteIntentResult> {
   const reference = goalReference(text);
   const resolution = await findGoalCandidates(supabase, userId, reference);
@@ -321,12 +314,12 @@ async function goalIntent(
   if (resolution.status !== "resolved")
     return direct("delete_goal", "not_found", "N\u00e3o encontrei essa meta.");
   const goal = resolution.goal;
-  if (!isExplicitConfirmation(text))
+  if (confirmedId !== goal.id)
     return direct(
       "delete_goal",
       "confirm_required",
       `Encontrei a meta ${goal.title} de ${money(goal.target_amount)}. A exclus\u00e3o \u00e9 permanente. Para confirmar, diga: "Confirmo excluir a meta ${goal.title}."`,
-      { goalId: goal.id },
+      { goalId: goal.id, deletePhrase: "Confirmo excluir a meta " + goal.title },
     );
   const result = await deleteGoal(supabase, goal);
   if (result.status === "error")
@@ -350,12 +343,19 @@ export async function routeDeleteIntent({
   text,
   supabase,
   userId,
+  conversation = [],
 }: {
   text: string;
   supabase: AuthedClient;
   userId: string;
+  conversation?: Array<{ role: string; text: string; metadata?: unknown }>;
 }): Promise<DeleteIntentResult | null> {
   const folded = fold(text);
+  if (
+    /\b(?:nao|nunca|jamais|nem)\b/.test(folded) &&
+    (DELETE_WORDS.test(folded) || CANCEL_WORDS.test(folded))
+  )
+    return direct("delete_transaction", "cancelled", "Tudo bem, não excluí nada.");
   if (VAGUE_CONFIRMATION.test(text)) {
     return null;
   }
@@ -363,7 +363,22 @@ export async function routeDeleteIntent({
   if (!isExplicitConfirmation(text) && !DELETE_WORDS.test(folded) && !CANCEL_WORDS.test(folded))
     return null;
   if (classification === "transaction") return transactionIntent(text, supabase);
-  if (classification === "goal") return goalIntent(text, supabase, userId);
-  if (classification === "recurring") return recurringIntent(text, supabase);
+  const last = conversation.at(-1);
+  const previous = last?.role === "user" && last.text.trim() === text ? conversation.at(-2) : last;
+  const meta =
+    previous?.role === "assistant"
+      ? (previous.metadata as Record<string, unknown> | undefined)
+      : undefined;
+  const confirmedId =
+    isExplicitConfirmation(text) &&
+    typeof meta?.["deletePhrase"] === "string" &&
+    fold(meta["deletePhrase"]) === folded.replace(/[.!]$/, "") &&
+    typeof meta["expiresAt"] === "number" &&
+    meta["expiresAt"] > Date.now() &&
+    typeof meta["deleteTargetId"] === "string"
+      ? meta["deleteTargetId"]
+      : undefined;
+  if (classification === "goal") return goalIntent(text, supabase, userId, confirmedId);
+  if (classification === "recurring") return recurringIntent(text, supabase, confirmedId);
   return null;
 }

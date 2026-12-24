@@ -1,3 +1,5 @@
+import { CONFIRMATION_TTL_MS } from "@/lib/pending-action-safety";
+import { settlementMetadata } from "@/lib/financial-settlement-intent.server";
 import { readAllById } from "@/lib/read-pages.server";
 import { listGoals, adjustGoalBalance } from "@/lib/financial-goal-engine.server";
 import { createFileRoute } from "@tanstack/react-router";
@@ -77,25 +79,6 @@ function lastUserText(messages: UIMessage[]): string {
     .map((part) => part.text as string)
     .join("\n")
     .trim();
-}
-
-function conversationText(
-  messages: UIMessage[],
-): Array<{ role: "user" | "assistant"; text: string; metadata?: unknown }> {
-  return messages
-    .filter(
-      (message): message is UIMessage & { role: "user" | "assistant" } =>
-        message.role === "user" || message.role === "assistant",
-    )
-    .map((message) => ({
-      role: message.role,
-      text: (message.parts as Array<{ type?: string; text?: unknown }>)
-        .filter((part) => part.type === "text" && typeof part.text === "string")
-        .map((part) => part.text as string)
-        .join("\n")
-        .trim(),
-      metadata: message.metadata,
-    }));
 }
 
 function persistedConversationText(
@@ -183,17 +166,17 @@ export const Route = createFileRoute("/api/chat")({
 
         const uiMessages = validation.messages as UIMessage[];
         const last = uiMessages[uiMessages.length - 1];
-        const operationId =
-          "chat:" +
-          ([...uiMessages].reverse().find((m) => m.role === "user")?.id ?? crypto.randomUUID());
-        if (last?.role === "user") {
-          const { error: insertUserError } = await supabase
-            .from("chat_messages")
-            .insert({ user_id: user.id, role: "user", content: last.parts as never });
-          if (insertUserError) {
-            console.error("[CHAT_PERSIST_ERROR] role=user code=" + insertUserError.code);
-          }
-        }
+        if (last?.role !== "user" || !last.id)
+          return new Response("Mensagem sem identificador.", { status: 400 });
+        const operationId = "chat:" + last.id;
+        const turnId = crypto.randomUUID();
+        const { error: insertUserError } = await supabase
+          .from("chat_messages")
+          .insert({ id: turnId, user_id: user.id, role: "user", content: last.parts as never });
+        if (insertUserError)
+          return new Response("Não consegui salvar sua mensagem. Tente novamente.", {
+            status: 503,
+          });
 
         const persistAssistantMessage = async (responseMessage: UIMessage) => {
           const { error: insertAssistantError } = await supabase.from("chat_messages").insert({
@@ -220,21 +203,23 @@ export const Route = createFileRoute("/api/chat")({
 
         const userText = lastUserText(uiMessages);
         if (userText) {
-          const clientMessagesForRouting = conversationText(uiMessages);
           const { data: persistedMessages } = await supabase
             .from("chat_messages")
-            .select("role,content")
+            .select("id,role,content")
+            .eq("user_id", user.id)
             .order("created_at", { ascending: false })
             .order("id", { ascending: false })
             .limit(50);
-          const messagesForRouting = persistedMessages?.length
-            ? persistedConversationText(
-                [...persistedMessages].reverse().map((message) => ({
-                  role: message.role as "user" | "assistant",
-                  content: message.content,
-                })),
-              )
-            : clientMessagesForRouting;
+          // Confirmation metadata must come from the saved turn, never from client history.
+          const messagesForRouting =
+            persistedMessages?.[0]?.id === turnId
+              ? persistedConversationText(
+                  [...persistedMessages].reverse().map((message) => ({
+                    role: message.role as "user" | "assistant",
+                    content: message.content,
+                  })),
+                )
+              : [];
           const pendingDelete = findPendingDeleteClarification(messagesForRouting, userText);
           if (pendingDelete?.kind === "cancelled") {
             return deterministicResponse(
@@ -285,37 +270,34 @@ export const Route = createFileRoute("/api/chat")({
             userId: user.id,
             cards: activeCards,
             conversation: messagesForRouting,
-            ...(pendingDelete?.kind === "confirmation"
-              ? { deleteTransactionId: pendingDelete.transactionId }
-              : {}),
           });
           if (routed.handled) {
             const kind = routed.intent.startsWith("query_") ? "QUERY" : "WRITE";
             console.info(
               "[FIN_ROUTER_" + kind + "] intent=" + routed.intent + " action=" + routed.action,
             );
-            const settlementData = "idempotencyKey" in routed.data ? routed.data : undefined;
-            const settlementKey = settlementData?.idempotencyKey;
-            const settlementMetadata = settlementKey
-              ? {
-                  settlementIdempotencyKey: settlementKey,
-                  ...(settlementData?.cardId ? { settlementCardId: settlementData.cardId } : {}),
-                  ...(settlementData?.billingDueDate
-                    ? { settlementBillingDueDate: settlementData.billingDueDate }
-                    : {}),
-                }
-              : undefined;
+            const paymentMetadata =
+              "idempotencyKey" in routed.data && routed.intent === "settle_card_invoice"
+                ? settlementMetadata({ action: routed.action, data: routed.data })
+                : undefined;
             const deleteMetadata =
-              routed.intent === "delete_transaction" &&
               routed.action === "confirm_required" &&
-              routed.data.id
-                ? { deleteTransactionId: routed.data.id }
+              "deletePhrase" in routed.data &&
+              routed.data.deletePhrase
+                ? {
+                    deleteTransactionId: routed.data.id,
+                    deleteTargetId: routed.data.goalId ?? routed.data.commitmentId,
+                    deleteVersion: routed.data.deleteVersion,
+                    deletePhrase: routed.data.deletePhrase,
+                    deleteDate: routed.data.deleteDate,
+                    expiresAt: Date.now() + CONFIRMATION_TTL_MS,
+                  }
                 : undefined;
             return deterministicResponse(
               uiMessages,
               routed.response,
               persistAssistantMessage,
-              settlementMetadata ?? deleteMetadata,
+              paymentMetadata ?? deleteMetadata,
             );
           }
           console.info("[AI_FALLBACK] reason=router_unhandled");
@@ -636,6 +618,7 @@ export const Route = createFileRoute("/api/chat")({
                 }
 
                 const created = await createTransaction(supabase, user.id, {
+                  operationId: purchaseKey(),
                   kind: input.kind,
                   amount: input.amount,
                   category: category.data,

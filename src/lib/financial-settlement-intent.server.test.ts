@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   routeSettlementIntent,
+  settlementMetadata,
   type ConversationMessage,
 } from "@/lib/financial-settlement-intent.server";
 
@@ -146,7 +147,7 @@ function mockSupabase() {
       };
     },
   };
-  return { supabase: supabase as never, inserts, settlements };
+  return { supabase: supabase as never, inserts, settlements, transactions };
 }
 
 describe("Zen invoice settlement intent", () => {
@@ -158,6 +159,87 @@ describe("Zen invoice settlement intent", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.useRealTimers();
+  });
+  async function offer(text = "Paguei a fatura do XP de agosto") {
+    const mock = mockSupabase();
+    const args = { supabase: mock.supabase, userId: "user-1" };
+    const first = await routeSettlementIntent({ ...args, text });
+    expect(first?.action).toBe("confirmation");
+    const conversation: ConversationMessage[] = [
+      { role: "user", text },
+      { role: "assistant", text: first!.response, metadata: settlementMetadata(first!) },
+    ];
+    const confirm = (extra: ConversationMessage[] = []) =>
+      routeSettlementIntent({
+        ...args,
+        text: "sim",
+        conversation: [...conversation, ...extra, { role: "user", text: "sim" }],
+      });
+    return { mock, confirm, first };
+  }
+  it.each([50, -50])("pede nova confirmação após mudança de %s no saldo", async (delta) => {
+    const { mock, confirm } = await offer();
+    mock.transactions[0]!.amount += delta;
+    expect(await confirm()).toMatchObject({
+      action: "clarification",
+      response: expect.stringMatching(/saldo restante mudou/),
+    });
+    expect(mock.inserts).toEqual([]);
+  });
+  it("confirma a quitação somente com o valor e a chave exibidos", async () => {
+    const { mock, confirm, first } = await offer();
+    const rpc = vi.spyOn(mock.supabase as { rpc: (name: string, args: unknown) => unknown }, "rpc");
+    expect(await confirm()).toMatchObject({ action: "write" });
+    expect(rpc).toHaveBeenCalledWith(
+      "record_card_invoice_payment",
+      expect.objectContaining({
+        p_mode: "REMAINING",
+        p_expected_remaining: 166.67,
+        p_idempotency_key: first!.data.idempotencyKey,
+      }),
+    );
+  });
+  it.each([
+    "Recebi 500 reais",
+    "Crie uma meta para viagem",
+    "Quanto gastei?",
+    "não",
+    "Paguei 30 da fatura do XP de setembro",
+  ])("não reutiliza confirmação anterior após %s", async (text) => {
+    const { mock, confirm } = await offer("Paguei 20 da fatura XP de agosto");
+    await confirm([
+      { role: "user", text },
+      { role: "assistant", text: "Resposta do Zen." },
+    ]);
+    expect(mock.inserts).toEqual([]);
+    await confirm([{ role: "user", text }]);
+    expect(mock.inserts).toEqual([]);
+  });
+  it("expira a confirmação após dez minutos", async () => {
+    const { mock, confirm } = await offer();
+    vi.advanceTimersByTime(600001);
+    expect(await confirm()).toMatchObject({ action: "clarification" });
+    expect(mock.inserts).toEqual([]);
+  });
+  it("separa valor e ano e conserva a quantia na confirmação", async () => {
+    const { mock, first, confirm } = await offer("Paguei 50 da fatura XP de agosto de 2026");
+    expect(first?.data).toMatchObject({ mode: "SPECIFIC_AMOUNT", requestedAmount: 50 });
+    expect(await confirm()).toMatchObject({ action: "write" });
+    expect(mock.settlements[0]).toMatchObject({ amount: 50 });
+  });
+  it.each([
+    "Paguei parte da fatura XP de agosto",
+    "Paguei 50 da fatura do Nubank de agosto",
+    "Paguei 50 da fatura do XPay de agosto",
+    "Paguei 50 da fatura do XP de 28/08/2025",
+    "Paguei 50 da fatura do XP de agosto de 2025",
+    "Paguei 20 e 30 da fatura XP de agosto",
+  ])("não oferece outra fatura nem quitação indevida em %s", async (text) => {
+    const mock = mockSupabase();
+    const result = await routeSettlementIntent({ text, supabase: mock.supabase, userId: "user-1" });
+    expect(result?.action).toMatch(/clarification|query/);
+    expect(result?.data.idempotencyKey).toBeUndefined();
+    expect(mock.inserts).toEqual([]);
   });
   it("includes outstanding invoices from before tracking", async () => {
     vi.setSystemTime(new Date("2026-12-22T12:00:00Z"));
@@ -353,7 +435,7 @@ describe("Zen invoice settlement intent", () => {
         {
           role: "assistant",
           text: first!.response,
-          metadata: { settlementIdempotencyKey: first!.data.idempotencyKey },
+          metadata: settlementMetadata(first!),
         },
       ];
       const result = await routeSettlementIntent({

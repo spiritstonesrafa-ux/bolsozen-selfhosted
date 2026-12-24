@@ -29,13 +29,17 @@ describe("findPendingDeleteClarification", () => {
           {
             role: "assistant",
             text: "Encontrei este lançamento.",
-            metadata: { deleteTransactionId: "t1" },
+            metadata: {
+              deleteTransactionId: "t1",
+              deleteVersion: "v1",
+              expiresAt: Date.now() + 60000,
+            },
           },
           { role: "user", text: "sim" },
         ],
         "sim",
       ),
-    ).toEqual({ kind: "confirmation", transactionId: "t1" });
+    ).toEqual({ kind: "confirmation", transactionId: "t1", version: "v1" });
   });
 
   it("does not resurrect a cancelled delete", () => {
@@ -46,7 +50,11 @@ describe("findPendingDeleteClarification", () => {
           {
             role: "assistant",
             text: "Encontrei este lançamento.",
-            metadata: { deleteTransactionId: "t1" },
+            metadata: {
+              deleteTransactionId: "t1",
+              deleteVersion: "v1",
+              expiresAt: Date.now() + 60000,
+            },
           },
           { role: "user", text: "Esquece isso" },
           { role: "assistant", text: "Tudo bem, não excluí nada." },
@@ -73,7 +81,11 @@ describe("findPendingDeleteClarification", () => {
           {
             role: "assistant",
             text: "Encontrei este lançamento.",
-            metadata: { deleteTransactionId: "t1" },
+            metadata: {
+              deleteTransactionId: "t1",
+              deleteVersion: "v1",
+              expiresAt: Date.now() + 60000,
+            },
           },
           { role: "user", text: "não" },
         ],
@@ -92,7 +104,11 @@ describe("findPendingDeleteClarification", () => {
           {
             role: "assistant",
             text: "Encontrei este lançamento.",
-            metadata: { deleteTransactionId: "t1" },
+            metadata: {
+              deleteTransactionId: "t1",
+              deleteVersion: "v1",
+              expiresAt: Date.now() + 60000,
+            },
           },
           { role: "user", text: "não" },
           { role: "assistant", text: "Tudo bem, não excluí nada." },
@@ -120,7 +136,11 @@ describe("findPendingDeleteClarification", () => {
           {
             role: "assistant",
             text: "Encontrei este lançamento.",
-            metadata: { deleteTransactionId: "t1" },
+            metadata: {
+              deleteTransactionId: "t1",
+              deleteVersion: "v1",
+              expiresAt: Date.now() + 60000,
+            },
           },
           { role: "user", text: "não" },
           { role: "assistant", text: "Tudo bem, não excluí nada." },
@@ -141,7 +161,11 @@ describe("findPendingDeleteClarification", () => {
           {
             role: "assistant",
             text: "Encontrei este lançamento.",
-            metadata: { deleteTransactionId: "t1" },
+            metadata: {
+              deleteTransactionId: "t1",
+              deleteVersion: "v1",
+              expiresAt: Date.now() + 60000,
+            },
           },
           { role: "user", text: "não" },
           { role: "assistant", text: "Tudo bem, não excluí nada." },
@@ -176,7 +200,11 @@ describe("findPendingDeleteClarification", () => {
           {
             role: "assistant",
             text: "Encontrei este lançamento.",
-            metadata: { deleteTransactionId: "t1" },
+            metadata: {
+              deleteTransactionId: "t1",
+              deleteVersion: "v1",
+              expiresAt: Date.now() + 60000,
+            },
           },
           { role: "user", text: "Paguei a fatura do Nubank" },
           { role: "assistant", text: "Registrar pagamento da fatura?" },
@@ -195,7 +223,11 @@ describe("findPendingDeleteClarification", () => {
           {
             role: "assistant",
             text: "Encontrei este lançamento.",
-            metadata: { deleteTransactionId: "t1" },
+            metadata: {
+              deleteTransactionId: "t1",
+              deleteVersion: "v1",
+              expiresAt: Date.now() + 60000,
+            },
           },
           { role: "user", text: "sim" },
           { role: "assistant", text: "Excluí o gasto de mercado." },
@@ -205,4 +237,40 @@ describe("findPendingDeleteClarification", () => {
       ),
     ).toBeNull();
   });
+});
+
+it("aceita a frase exibida apenas para a versão pendente, no turno seguinte", () => {
+  const phrase = "Confirmo excluir o gasto de Mercado de R$ 100,00";
+  const meta = {
+    deleteTransactionId: "t1",
+    deleteVersion: "v1",
+    deletePhrase: phrase,
+    expiresAt: Date.now() + 60000,
+  };
+  const offer = { role: "assistant" as const, text: "Encontrei este lançamento.", metadata: meta };
+  expect(findPendingDeleteClarification([offer], phrase + ".")).toEqual({
+    kind: "confirmation",
+    transactionId: "t1",
+    version: "v1",
+  });
+  for (const text of [
+    "Não confirmo, não apague meu último gasto",
+    "Confirmo excluir o gasto de Mercado de R$ 10,00",
+    "ok",
+    "sim, mas não apague",
+  ]) {
+    expect(findPendingDeleteClarification([offer], text)).toBeNull();
+  }
+  expect(
+    findPendingDeleteClarification([offer, { role: "user", text: "Recebi 500" }], "sim"),
+  ).toBeNull();
+  expect(
+    findPendingDeleteClarification(
+      [{ ...offer, metadata: { ...meta, expiresAt: Date.now() - 1 } }],
+      "sim",
+    ),
+  ).toBeNull();
+  expect(
+    findPendingDeleteClarification([{ ...offer, metadata: { deleteTransactionId: "t1" } }], "sim"),
+  ).toBeNull();
 });

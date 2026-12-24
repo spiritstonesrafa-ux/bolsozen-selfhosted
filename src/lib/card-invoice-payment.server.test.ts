@@ -122,6 +122,7 @@ describe("partial card settlement operation contract", () => {
       cardId: "card-target",
       billingDueDate: "2026-10-28",
       mode: "REMAINING",
+      expectedRemaining: 600,
       idempotencyKey: "11111111-1111-1111-1111-111111111111",
     });
     expect(mock.calls[0]?.[1]).toMatchObject({
@@ -149,6 +150,7 @@ describe("partial card settlement operation contract", () => {
         cardId: "card-1",
         billingDueDate: "2026-09-25",
         mode: "REMAINING",
+        expectedRemaining: 600,
         idempotencyKey: "",
       }),
     ).rejects.toThrow("idempotência");
@@ -188,6 +190,7 @@ describe("partial card settlement operation contract", () => {
         cardId: "card-1",
         billingDueDate: "2026-09-25",
         mode: "REMAINING",
+        expectedRemaining: 600,
         idempotencyKey: "11111111-1111-1111-1111-111111111111",
       }),
     ).rejects.toThrow(message);
@@ -206,6 +209,7 @@ describe("partial card settlement operation contract", () => {
         cardId: "card-1",
         billingDueDate: "2026-09-25",
         mode: "REMAINING",
+        expectedRemaining: 600,
         idempotencyKey: "11111111-1111-1111-1111-111111111111",
       }),
     ).rejects.toThrow("CONCURRENT_STATE_CHANGED");
@@ -236,6 +240,7 @@ describe("partial card settlement operation contract", () => {
       cardId: "card-1",
       billingDueDate: "2026-09-25",
       mode: "REMAINING",
+      expectedRemaining: 600,
       idempotencyKey: "11111111-1111-1111-1111-111111111111",
     });
     expect(calls).toEqual([
@@ -246,6 +251,7 @@ describe("partial card settlement operation contract", () => {
           p_billing_due_date: "2026-09-25",
           p_mode: "REMAINING",
           p_requested_amount: null,
+          p_expected_remaining: 600,
           p_idempotency_key: "11111111-1111-1111-1111-111111111111",
         },
       ],
@@ -258,6 +264,7 @@ describe("partial card settlement operation contract", () => {
         cardId: "card-1",
         billingDueDate: "2026-09-25",
         mode: "REMAINING",
+        expectedRemaining: 600,
         requestedAmount: 600,
         idempotencyKey: "11111111-1111-1111-1111-111111111111",
       }),
@@ -274,4 +281,15 @@ describe("partial card settlement operation contract", () => {
       }),
     ).rejects.toThrow("exige um valor");
   });
+});
+
+it("não pede quitação sem o saldo exibido", async () => {
+  await expect(
+    recordCardInvoicePayment({} as never, {
+      cardId: "k",
+      billingDueDate: "2026-08-28",
+      mode: "REMAINING",
+      idempotencyKey: "op",
+    }),
+  ).rejects.toThrow(/confirme o saldo/);
 });

@@ -15,7 +15,7 @@ export type TransactionResolution =
   | { kind: "not_found" };
 
 const SELECT =
-  "id, kind, amount, category, description, occurred_at, parceled, installment_number, installment_total, installment_total_amount, commitment_id";
+  "id, row_version, kind, amount, category, description, occurred_at, parceled, installment_number, installment_total, installment_total_amount, commitment_id";
 
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, "\\$&");
