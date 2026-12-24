@@ -1,5 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useChat } from "@ai-sdk/react";
+import { useNotificationSound } from "@/hooks/use-notification-sound";
 import { DefaultChatTransport, type UIMessage } from "ai";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -106,6 +107,7 @@ function ChatWindow({
 }) {
   const navigate = useNavigate();
   const [dismissed, setDismissed] = useState(false);
+  const { notify } = useNotificationSound();
   const [input, setInput] = useState("");
   const [voiceStatus, setVoiceStatus] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -159,7 +161,7 @@ function ChatWindow({
     id: "zen",
     messages: initialMessages,
     transport,
-    onFinish: ({ message }) => {
+    onFinish: ({ message, isAbort, isError, isDisconnect }) => {
       const done = message.parts.filter(
         (part) =>
           part.type.startsWith("tool-") &&
@@ -177,6 +179,32 @@ function ChatWindow({
       ]);
       const edited = done.some((part) => editTools.has(part.type));
       const saved = done.some((part) => saveTools.has(part.type));
+      const transaction = done.some((part) => {
+        if (
+          ![
+            "tool-registrar_transacao",
+            "tool-guardar_na_meta",
+            "tool-registrar_pagamento_compromisso",
+          ].includes(part.type) ||
+          !("output" in part)
+        )
+          return false;
+        const output = part.output as {
+          ok?: boolean;
+          duplicate?: boolean;
+          duplicado?: boolean;
+          repetido?: boolean;
+        } | null;
+        return output?.ok === true && !output.duplicate && !output.duplicado && !output.repetido;
+      });
+      const metadata = message.metadata as { movementConfirmed?: boolean } | undefined;
+      if (
+        !isAbort &&
+        !isError &&
+        !isDisconnect &&
+        (metadata?.movementConfirmed === true || transaction)
+      )
+        notify();
       const historyAction = {
         label: "Ver histórico",
         onClick: () => void navigate({ to: "/historico" }),

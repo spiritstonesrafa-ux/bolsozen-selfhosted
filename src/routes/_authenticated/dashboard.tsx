@@ -32,6 +32,7 @@ import { activateCashBalanceAction } from "@/lib/cash-balance.functions";
 import { recordCardInvoicePaymentAction } from "@/lib/card-invoice-payment.functions";
 import { validateSpecificPayment } from "@/lib/card-payment-ui";
 import { toast } from "sonner";
+import { useNotificationSound } from "@/hooks/use-notification-sound";
 import {
   Dialog,
   DialogContent,
@@ -232,6 +233,7 @@ function CashAndInvoices({
   const queryClient = useQueryClient();
   const activate = useServerFn(activateCashBalanceAction);
   const recordPayment = useServerFn(recordCardInvoicePaymentAction);
+  const { notify } = useNotificationSound();
   const [activationOpen, setActivationOpen] = useState(false);
   const [openingBalance, setOpeningBalance] = useState("");
   const [paymentTarget, setPaymentTarget] = useState<
@@ -293,6 +295,7 @@ function CashAndInvoices({
       setPaymentAmount("");
       setPaymentKey(null);
       setPaymentError("");
+      if (!result.idempotentReplay) notify();
       toast.success(
         result.idempotentReplay
           ? "Pagamento já registrado. Nenhuma nova baixa foi feita."

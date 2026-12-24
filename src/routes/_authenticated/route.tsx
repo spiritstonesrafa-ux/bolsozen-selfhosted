@@ -1,5 +1,6 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
 import { supabase } from "@/integrations/supabase/client";
+import { NotificationSoundProvider } from "@/components/notification-sound";
 
 export const Route = createFileRoute("/_authenticated")({
   ssr: false,
@@ -8,5 +9,14 @@ export const Route = createFileRoute("/_authenticated")({
     if (error || !data.user) throw redirect({ to: "/auth" });
     return { user: data.user };
   },
-  component: () => <Outlet />,
+  component: AuthenticatedApp,
 });
+
+function AuthenticatedApp() {
+  const { user } = Route.useRouteContext();
+  return (
+    <NotificationSoundProvider key={user.id} userId={user.id}>
+      <Outlet />
+    </NotificationSoundProvider>
+  );
+}

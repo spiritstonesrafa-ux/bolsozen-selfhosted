@@ -260,6 +260,54 @@ try {
     session,
   );
   page.setDefaultTimeout(16000);
+  await page.addInitScript(() => {
+    const AudioElement = window.Audio;
+    window.registerPlays = 0;
+    window.Audio = class extends AudioElement {
+      constructor(src) {
+        super(src);
+        if (src === "/sounds/caixa-registradora.mp3") {
+          this.addEventListener("playing", () => window.registerPlays++);
+          window.registerPlayer = this;
+        }
+      }
+    };
+  });
+  await page.goto(origin + "/perfil");
+  const sound = page.getByRole("switch", { name: "Som de caixa registradora" });
+  await sound.waitFor();
+  assert.equal(await sound.isChecked(), false);
+  const pushSound = () =>
+    page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          const timeout = setTimeout(() => resolve("timeout"), 1500);
+          port1.onmessage = (event) => {
+            clearTimeout(timeout);
+            port1.close();
+            resolve(event.data);
+          };
+          navigator.serviceWorker.dispatchEvent(
+            new MessageEvent("message", {
+              origin: location.origin,
+              data: { type: "bolsozen:push-sound", deadline: Date.now() + 500 },
+              ports: [port2],
+            }),
+          );
+        }),
+    );
+  assert.equal(await pushSound(), false);
+  await page.getByRole("button", { name: "Ouvir exemplo" }).click();
+  await page.waitForFunction(() => window.registerPlays === 1 && window.registerPlayer.ended);
+  assert.equal(await sound.isChecked(), false);
+  await sound.click();
+  await page.waitForFunction(() => window.registerPlays === 2 && window.registerPlayer.ended);
+  assert.equal(await pushSound(), true);
+  await page.waitForFunction(() => window.registerPlays === 3);
+  await page.reload();
+  assert.equal(await sound.isChecked(), true);
+  console.log("PASS notification sound preview, opt-in, foreground push and reload");
   await page.goto(origin + "/historico");
   await page.getByText(/Saldo do período:.*201/).waitFor();
   revision++;
@@ -286,9 +334,11 @@ try {
   await saveManual.click();
   const retryManual = page.getByRole("button", { name: "Confirmar o mesmo lançamento" });
   await retryManual.waitFor();
+  assert.equal(await page.evaluate(() => window.registerPlays), 0);
   await page.reload();
   await retryManual.click();
   await page.getByText("Lançamento registrado.").first().waitFor();
+  await page.waitForFunction(() => window.registerPlays === 1);
   assert.equal(manualAttempts.length, 2);
   assert.equal(manualAttempts[0].p_transaction.amount, 50);
   assert.deepEqual(manualAttempts[0], manualAttempts[1]);
@@ -326,6 +376,18 @@ try {
   if (writes.length || keys.size !== 1 || goal.saved_amount !== 100)
     throw Error("Unexpected financial write");
   console.log("PASS no insert in chat and only one goal contribution");
+  assert.equal(await page.evaluate(() => window.registerPlays), 0);
+  await page.getByLabel("Mensagem para o Zen").fill("Gastei 12 reais no Pix");
+  await page.locator("button[type=submit]:enabled").first().click();
+  await page
+    .getByText(/Registrei seu gasto/)
+    .first()
+    .waitFor();
+  await page.waitForFunction(() => window.registerPlays === 1);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].amount, 12);
+  writes.length = 0;
+  console.log("PASS chat plays the cash register only after a confirmed transaction");
   await page.waitForLoadState("networkidle");
   dashboardFixture = true;
   await page.goto(origin + "/dashboard");
@@ -359,6 +421,9 @@ try {
   console.log("PASS dashboard preserves confirmed remaining amount and key after reload");
   await page.waitForLoadState("networkidle");
   await page.goto(origin + "/perfil");
+  await sound.click();
+  assert.equal(await sound.isChecked(), false);
+  assert.equal(await pushSound(), false);
   await page.getByRole("button", { name: /Restaurar backup/ }).click();
   const file = page.getByLabel("Arquivo JSON");
   const confirmRestore = page.getByRole("button", { name: "Confirmar restauração" });
@@ -469,9 +534,9 @@ try {
   console.log("PASS chat writes, negation, versioned deletion and invoice confirmations");
 
   const beforePurchase = writes.length;
-  await send("Comprei 2 cafés no Pix");
+  assert.doesNotMatch(await send("Comprei 2 cafés no Pix"), /"movementConfirmed":true/);
   assert.equal(writes.length, beforePurchase);
-  await send("18,50");
+  assert.match(await send("18,50"), /"movementConfirmed":true/);
   assert.equal(writes.length, beforePurchase + 1);
   assert.equal(writes.at(-1).amount, 18.5);
   assert.equal(writes.at(-1).payment_method, "pix");

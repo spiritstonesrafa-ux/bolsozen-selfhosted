@@ -4,6 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useRef, useState } from "react";
 import { PartyPopper, Pencil, Plus, Target, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { useNotificationSound } from "@/hooks/use-notification-sound";
 import { AppShell } from "@/components/app-shell";
 import {
   AlertDialog,
@@ -45,6 +46,7 @@ export const Route = createFileRoute("/_authenticated/metas")({
 });
 
 function Goals() {
+  const { notify } = useNotificationSound();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
@@ -151,6 +153,7 @@ function Goals() {
     },
     onSuccess: (result) => {
       setUncertain(null);
+      notify();
       if (result.completed) {
         setCelebrating(result.id);
         toast.success("Meta conquistada! 🎉 Que jornada linda.");

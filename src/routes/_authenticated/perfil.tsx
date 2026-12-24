@@ -21,6 +21,7 @@ import {
 } from "@/lib/notification.functions";
 import { toast } from "sonner";
 import { RestoreBackup } from "@/components/restore-backup";
+import { NotificationSoundSetting } from "@/components/notification-sound";
 import { AppShell } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -456,6 +457,7 @@ function Profile() {
               Ativar neste dispositivo
             </Button>
           )}
+          <NotificationSoundSetting />
         </div>
       </section>
 

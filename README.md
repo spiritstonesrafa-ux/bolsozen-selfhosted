@@ -85,6 +85,8 @@ O BolsoZen adota uma experiência conversacional com processamento financeiro de
 - estrutura preparada para lembretes diários idempotentes;
 - notificações externas opcionais, ativadas somente com configuração explícita e segura.
 
+Em **Perfil → Notificações neste dispositivo**, use **Ouvir exemplo** para testar o som de caixa registradora. O efeito começa desligado e a escolha fica salva por conta neste navegador. Quando ativado, toca nas confirmações de movimentações e nos avisos push com o app em primeiro plano. O navegador pode exigir uma interação antes de reproduzir áudio. Com o app fechado ou em segundo plano, o dispositivo controla o som do push.
+
 ## Decisão de arquitetura mais importante
 
 O núcleo do Zen é o **Financial Intent Router**, executado antes de qualquer provedor de IA. Ele reconhece intenções financeiras claras, valida os dados e chama serviços de domínio server-side.

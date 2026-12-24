@@ -80,13 +80,21 @@ function deterministicResponse(
   originalMessages: UIMessage[],
   text: string,
   onFinish: (responseMessage: UIMessage) => Promise<void>,
-  messageMetadata?: unknown,
+  messageMetadata?: object,
+  movementConfirmed = false,
 ): Response {
   const stream = createUIMessageStream({
     originalMessages,
     execute: ({ writer }) => {
       const id = crypto.randomUUID();
-      writer.write({ type: "start", messageId: id, messageMetadata });
+      // The cue belongs to this live response only, never to restored history.
+      writer.write({
+        type: "start",
+        messageId: id,
+        messageMetadata: movementConfirmed
+          ? { ...messageMetadata, movementConfirmed: true }
+          : messageMetadata,
+      });
       writer.write({ type: "text-start", id });
       writer.write({ type: "text-delta", id, delta: text });
       writer.write({ type: "text-end", id });
@@ -260,11 +268,20 @@ export const Route = createFileRoute("/api/chat")({
                     expiresAt: Date.now() + CONFIRMATION_TTL_MS,
                   }
                 : undefined;
+            const movementConfirmed =
+              (routed.action === "create" &&
+                ["create_income", "create_expense", "create_installment"].includes(routed.intent) &&
+                "id" in routed.data &&
+                !!routed.data.id) ||
+              (routed.intent === "settle_card_invoice" && routed.action === "write") ||
+              (routed.action === "update" &&
+                ["contribute_goal", "withdraw_goal"].includes(routed.intent));
             return deterministicResponse(
               uiMessages,
               routed.response,
               persistAssistantMessage,
               paymentMetadata ?? deleteMetadata,
+              movementConfirmed,
             );
           }
           console.info("[AI_FALLBACK] reason=router_unhandled");

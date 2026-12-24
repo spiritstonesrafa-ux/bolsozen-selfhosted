@@ -1,4 +1,5 @@
 import { getLocalDateString } from "@/lib/local-date";
+import { useNotificationSound } from "@/hooks/use-notification-sound";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -78,6 +79,7 @@ type EditDraft = {
 };
 
 function History() {
+  const { notify } = useNotificationSound();
   const [range, setRange] = useState<"today" | "week" | "month">("month");
   const [kindFilter, setKindFilter] = useState<"all" | "expense" | "income">("all");
   const [categoryFilter, setCategoryFilter] = useState("");
@@ -192,6 +194,7 @@ function History() {
       setNewDate(getLocalDateString());
       setNewPaymentMethod("");
       toast.success("Lançamento registrado.");
+      notify();
       invalidateAll();
     },
     onError: (error) => {

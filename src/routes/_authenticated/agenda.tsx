@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { AlertTriangle, Bell, CalendarDays, CreditCard, Repeat, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { useNotificationSound } from "@/hooks/use-notification-sound";
 import { AppShell } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import {
@@ -107,6 +108,7 @@ function EventRow({
 }
 
 function AgendaPage() {
+  const { notify } = useNotificationSound();
   const queryClient = useQueryClient();
   const fetchAgenda = useServerFn(getAgenda);
   const pay = useServerFn(payCommitment);
@@ -128,6 +130,7 @@ function AgendaPage() {
     onSuccess: (result) => {
       if (result.concluido) toast.success("Parcelamento quitado! 🎉");
       else toast.success("Pagamento registrado ✓");
+      if (!result.duplicado) notify();
       for (const key of [
         queryKeys.agenda,
         queryKeys.dashboardAnalytics,
