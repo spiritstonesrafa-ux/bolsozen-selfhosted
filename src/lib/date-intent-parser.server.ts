@@ -169,11 +169,23 @@ export function parseNaturalDate(text: string, baseDate = civilDateAsDate()): Na
     ...folded.matchAll(/\b(?:(?:ha|faz)\s+(\w+)\s+dias?|(\w+)\s+dias?\s+atras)\b/g),
   ];
   const ago = intervals[0];
-  const references = folded.match(
+  // Consume the complete date before considering a bare "dia 5" or a month.
+  const numeric = /\b(?:dia\s+)?(\d{1,4})[/-](\d{1,2})(?:[/-](\d{1,4}))?\b/.exec(folded);
+  const calendarDay =
+    /\b(?:dia\s+)?(\d{1,2})\s+(?:de\s+(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)(?:\s+(?:de\s+)?(\d{2,4}))?|do\s+mes\s+(passado|atual|que vem))\b/.exec(
+      folded,
+    );
+  const fullDate = numeric ?? calendarDay;
+  const otherText = fullDate ? folded.replace(fullDate[0], " ") : folded;
+  const references = otherText.match(
     /\b(?:anteontem|hoje|ontem|amanha|dia\s+\d{1,2}|\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?|domingo|segunda|terca|quarta|quinta|sexta|sabado)\b/g,
   );
   if (
-    (references?.length ?? 0) + intervals.length > 1 ||
+    (references?.length ?? 0) + intervals.length + Number(!!fullDate) > 1 ||
+    (fullDate &&
+      /\b(?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|mes passado|mes que vem)\b/.test(
+        otherText,
+      )) ||
     /\b(?:depois de amanha|antes de ontem|(?:ha|faz)\s+\w+\s+(?:ou|a)\s+\w+\s+dias?|(?:proxim[ao]|retrasad[ao])\s+(?:segunda|terca|quarta|quinta|sexta|sabado|domingo)|(?:segunda|terca|quarta|quinta|sexta|sabado|domingo)(?:-feira)?\s+(?:que vem|retrasad[ao])|daqui a|dias? destes|semana retrasada)\b/.test(
       folded,
     )
@@ -189,7 +201,7 @@ export function parseNaturalDate(text: string, baseDate = civilDateAsDate()): Na
     const word = ago[1] ?? ago[2]!;
     const days = /^\d+$/.test(word) ? Number(word) : dayOffsets[word];
     const expression = originalExpression(text, ago.index, ago[0].length);
-    if (!days || days > 3660)
+    if (!days || !Number.isInteger(days) || days > 3660)
       return { kind: "ambiguous", safe: false, expression, reason: "intervalo de dias inválido" };
     const date = shiftCivilDate(civilBaseDate(baseDate), -days);
     return pointResult(expression, date, "em " + date.split("-").reverse().join("/"));
@@ -224,21 +236,49 @@ export function parseNaturalDate(text: string, baseDate = civilDateAsDate()): Na
     );
   }
 
-  const numeric = /\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?\b/.exec(folded);
-  if (numeric) {
-    const day = Number(numeric[1]);
-    const month = Number(numeric[2]);
-    const year = numeric[3] ? Number(numeric[3]) : baseDate.getUTCFullYear();
-    const date = dateFromParts(year, month, day);
-    const expression = originalExpression(text, numeric.index, numeric[0].length);
-    if (!date) {
-      return { kind: "ambiguous", safe: false, expression, reason: "data inválida" };
+  if (fullDate) {
+    const expression = originalExpression(text, fullDate.index, fullDate[0].length);
+    const invalid = {
+      kind: "ambiguous",
+      safe: false,
+      expression,
+      reason: "data inválida ou incompleta",
+    } as const;
+    let year = baseDate.getUTCFullYear();
+    let month: number;
+    let day = Number(fullDate[1]);
+    if (numeric) {
+      month = Number(numeric[2]);
+      if (numeric[1]!.length === 4) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(numeric[0].replace(/^dia\s+/, ""))) return invalid;
+        year = day;
+        day = Number(numeric[3]);
+      } else {
+        if (numeric[1]!.length > 2 || (numeric[3] && numeric[3].length !== 4)) return invalid;
+        if (numeric[3]) year = Number(numeric[3]);
+      }
+    } else if (fullDate[2]) {
+      month = MONTHS[fullDate[2]]!;
+      if (fullDate[3] && fullDate[3].length !== 4) return invalid;
+      if (fullDate[3]) year = Number(fullDate[3]);
+    } else {
+      const offset = fullDate[4] === "passado" ? -1 : fullDate[4] === "que vem" ? 1 : 0;
+      const start = monthPeriod(baseDate, offset).start;
+      year = Number(start.slice(0, 4));
+      month = Number(start.slice(5, 7));
     }
-    return pointResult(expression, date, `com data de ${expression}`, day);
+    const date = dateFromParts(year, month, day);
+    return date
+      ? pointResult(expression, date, "em " + date.split("-").reverse().join("/"), day)
+      : invalid;
   }
 
   const dayOfMonth = /\b(?:no\s+)?dia\s+(\d{1,2})\b/.exec(folded);
   if (dayOfMonth) {
+    const suffix = folded.slice(dayOfMonth.index + dayOfMonth[0].length);
+    if (/^\s+(?:de\s+\w+|do\s+mes\s+\w+)/.test(suffix)) {
+      return { kind: "ambiguous", safe: false, expression: text, reason: "data incompleta" };
+    }
     const day = Number(dayOfMonth[1]);
     const expression = originalExpression(text, dayOfMonth.index, dayOfMonth[0].length);
     const date = dateFromParts(baseDate.getUTCFullYear(), baseDate.getUTCMonth() + 1, day);

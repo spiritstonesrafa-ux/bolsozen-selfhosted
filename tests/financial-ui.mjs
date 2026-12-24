@@ -467,6 +467,15 @@ try {
   assert.equal(payments.length, 2);
   assert.equal(payments[1].p_expected_remaining, 150);
   console.log("PASS chat writes, negation, versioned deletion and invoice confirmations");
+
+  const beforePurchase = writes.length;
+  await send("Comprei 2 cafés no Pix");
+  assert.equal(writes.length, beforePurchase);
+  await send("18,50");
+  assert.equal(writes.length, beforePurchase + 1);
+  assert.equal(writes.at(-1).amount, 18.5);
+  assert.equal(writes.at(-1).payment_method, "pix");
+  console.log("PASS product quantity waits for a price and records the answer once");
 } finally {
   await browser.close();
   server.kill();

@@ -13,7 +13,6 @@ import {
   listCommitments,
   monthlyEquivalent,
 } from "@/lib/commitments.server";
-import { monthTotals } from "@/lib/transaction-edit.server";
 
 import {
   categoryTotal,
@@ -23,6 +22,7 @@ import {
 } from "@/lib/financial-query-engine.server";
 import { findFinancialCategoryInText } from "@/lib/financial-validation";
 import {
+  fold,
   type FinancialRouterResult,
   money,
   isRecurringCreateSignal,
@@ -102,23 +102,28 @@ export async function periodTotals(
     .reduce((sum, row) => sum + Number(row.amount), 0);
   return { income, expense, balance: income - expense };
 }
-function queryPeriod(dateIntent: NaturalDateResult): FinancialQueryPeriod {
-  if (dateIntent.kind === "period")
-    return dateIntent.period.start === localMonthRange().start &&
-      dateIntent.period.end === localMonthRange().end
-      ? { ...dateIntent.period, end: getLocalDateString() }
-      : dateIntent.period;
+const paymentFilters = [
+  { pattern: /\bpix\b/, method: "pix", label: "via Pix" },
+  { pattern: /\b(?:dinheiro|especie)\b/, method: "cash", label: "em dinheiro" },
+  { pattern: /\bdebito\b/, method: "debit_card", label: "no débito" },
+  { pattern: /\bcredito\b/, method: "credit_card", label: "no crédito" },
+];
+
+export function queryPayment(folded: string) {
+  const matches = paymentFilters.filter(({ pattern }) => pattern.test(folded));
+  if (matches.length > 1 || (!matches.length && /\bcartao\b/.test(folded))) return "ambiguous";
+  return matches[0];
+}
+
+function queryPeriod(dateIntent: NaturalDateResult, today: string): FinancialQueryPeriod {
   if (dateIntent.kind === "point") {
     return { start: dateIntent.date, end: dateIntent.date, label: dateIntent.expression };
   }
-  return { ...localMonthRange(), end: getLocalDateString(), label: "este mês" };
-}
-
-function queryLabel(period: FinancialQueryPeriod): string {
-  return period.label
-    .replace("este mÃªs", "este mês")
-    .replace("mÃªs passado", "mês passado")
-    .replace("esta semana", "esta semana");
+  const period =
+    dateIntent.kind === "period" ? dateIntent.period : { ...localMonthRange(), label: "este mês" };
+  // Only a period that has started can have realized expenses. Entirely
+  // future periods are reported explicitly as scheduled below.
+  return period.start <= today && today < period.end ? { ...period, end: today } : period;
 }
 
 export function queryCategoryCandidate(folded: string): string | undefined {
@@ -163,12 +168,29 @@ export async function routeQuery(
   supabase: AuthedClient,
   dateIntent: NaturalDateResult,
 ): Promise<FinancialRouterResult | null> {
-  const period = queryPeriod(dateIntent);
-  const label = queryLabel(period);
+  const today = getLocalDateString();
+  const period = queryPeriod(dateIntent, today);
+  const payment = queryPayment(folded);
+  const future = period.start > today;
   const querySignal = isFinancialQuery(folded);
   const category = findFinancialCategoryInText(folded);
   const incomeQuery = /\b(recebi|entrou|receita|receitas|ganhei)\b/.test(folded);
   const expenseQuery = /\b(gastei|gasto|gastos|despesa|despesas|saiu)\b/.test(folded);
+
+  const balanceQuery = /\bsaldo\b/.test(folded);
+  if (payment === "ambiguous" && querySignal && (incomeQuery || expenseQuery || balanceQuery))
+    return directResult(
+      "query_error",
+      "ambiguous",
+      "Qual forma de pagamento devo consultar? Escolha Pix, dinheiro, débito ou crédito.",
+    );
+  const filter = payment === "ambiguous" ? undefined : payment;
+  if (filter) period.payment = filter.method;
+  const label = period.label + (filter ? " " + filter.label : "");
+  const when = dateIntent.kind === "point" ? formatQueryDate(dateIntent.date) : period.label;
+  const scope = when + (filter ? " " + filter.label : "");
+  const preposition = /^(este|esta|neste|nesta|hoje|ontem|anteontem)\b/i.test(scope) ? "" : "em ";
+  const timeLabel = preposition + scope;
 
   if (querySignal && category && (incomeQuery || expenseQuery)) {
     const result = await categoryTotal(
@@ -181,17 +203,44 @@ export async function routeQuery(
     const noun = incomeQuery && !expenseQuery ? "de" : "com";
     const intent =
       incomeQuery && !expenseQuery ? "query_category_income_total" : "query_category_expense_total";
+    if (future)
+      return directResult(
+        intent,
+        "query",
+        "Total agendado de " +
+          (incomeQuery ? "receitas" : "despesas") +
+          " em " +
+          category +
+          " para " +
+          label +
+          " é " +
+          money(result.total) +
+          ".",
+      );
     return directResult(
       intent,
       "query",
       result.count
-        ? `Você ${kindLabel} ${money(result.total)} ${noun} ${category} em ${label} em ${result.count} lançamento${result.count === 1 ? "" : "s"}.`
-        : `Você não teve ${incomeQuery && !expenseQuery ? "receitas" : "gastos"} de ${category} em ${label}.`,
+        ? `Você ${kindLabel} ${money(result.total)} ${noun} ${category} ${timeLabel}, em ${result.count} lançamento${result.count === 1 ? "" : "s"}.`
+        : `Você não teve ${incomeQuery && !expenseQuery ? "receitas" : "gastos"} de ${category} ${timeLabel}.`,
     );
   }
 
   if (querySignal && (expenseQuery || incomeQuery) && !category) {
-    const candidate = queryCategoryCandidate(folded);
+    // Remove the parsed date and payment clause before looking for unknown
+    // categories. Otherwise "em janeiro de 2027" and "em dinheiro" look like names.
+    const withoutDate = dateIntent.expression
+      ? folded.replace(fold(dateIntent.expression), " ")
+      : folded;
+    const candidate = queryCategoryCandidate(
+      withoutDate
+        .replace(
+          /\b(?:em|no|com|via|pelo)\s+(?:cartao\s+de\s+)?(?:pix|dinheiro|especie|debito|credito)\b/g,
+          " ",
+        )
+        .replace(/\s+([?!.])/g, "$1")
+        .trim(),
+    );
     if (candidate === "isso" || candidate === "aquilo") {
       return directResult("query_error", "ambiguous", "Qual categoria você quer consultar?");
     }
@@ -209,6 +258,25 @@ export async function routeQuery(
         `Não reconheci a categoria '${candidate}'. Posso consultar Mercado, Alimentação, Transporte ou Salário.`,
       );
     }
+  }
+
+  if (future && querySignal && (incomeQuery || expenseQuery || balanceQuery)) {
+    const totals = await periodTotals(supabase, period, period.payment, category);
+    if (balanceQuery)
+      return directResult(
+        "query_balance",
+        "query",
+        "Saldo agendado para " + label + " de " + money(totals.balance) + ".",
+      );
+    return directResult(
+      incomeQuery ? "query_income" : "query_expense",
+      "query",
+      (incomeQuery ? "Receitas agendadas para " : "Despesas agendadas para ") +
+        label +
+        " somam " +
+        money(incomeQuery ? totals.income : totals.expense) +
+        ".",
+    );
   }
 
   if (
@@ -408,65 +476,39 @@ export async function routeQuery(
   }
 
   const periodQuery =
-    /\b(quanto|qual)\b.*\b(gastei|saiu|entrou|saldo|despesas?|receitas?)\b/.test(folded) &&
-    dateIntent.kind === "period";
-  if (periodQuery && dateIntent.kind === "period") {
-    const totals = await periodTotals(supabase, period);
-    if (/\bsaldo\b/.test(folded)) {
+    /\b(quanto|qual)\b.*\b(gastei|gastos?|saiu|entrou|recebi|ganhei|saldo|despesas?|receitas?)\b/.test(
+      folded,
+    ) &&
+    (dateIntent.kind === "period" || dateIntent.kind === "point" || !!filter);
+  if (periodQuery || /\b(saldo|entrou|saiu|receitas?|despesas?)\b.*\bmes\b/.test(folded)) {
+    const totals = await periodTotals(supabase, period, period.payment, category);
+
+    if (balanceQuery) {
       return directResult(
         "query_balance",
         "query",
-        "No período de " +
-          dateIntent.period.label +
-          ", entraram " +
+        "Saldo de " +
+          scope +
+          ": " +
+          money(totals.balance) +
+          ". Entraram " +
           money(totals.income) +
           " e saíram " +
           money(totals.expense) +
-          ". Seu saldo foi " +
-          money(totals.balance) +
           ".",
       );
     }
-    if (/\b(entrou|receita|receitas)\b/.test(folded)) {
-      return directResult(
-        "query_income",
-        "query",
-        "Entraram " + money(totals.income) + " no período de " + dateIntent.period.label + ".",
-      );
-    }
-    return directResult(
-      "query_expense",
-      "query",
-      "Você gastou " + money(totals.expense) + " no período de " + dateIntent.period.label + ".",
-    );
-  }
-  if (/\b(saldo|entrou|saiu|receita|receitas|despesa|despesas)\b.*\bmes\b/.test(folded)) {
-    const totals = await monthTotals(supabase);
-    if (/\bsaldo\b/.test(folded)) {
-      return directResult(
-        "query_balance",
-        "query",
-        "Neste m\u00eas entraram " +
-          money(totals.income) +
-          " e sa\u00edram " +
-          money(totals.expense) +
-          ". Seu saldo do m\u00eas \u00e9 " +
-          money(totals.balance) +
-          ".",
-      );
-    }
-    if (/\b(entrou|receita|receitas)\b/.test(folded)) {
-      return directResult(
-        "query_income",
-        "query",
-        "Neste m\u00eas entraram " + money(totals.income) + ".",
-      );
-    }
-    return directResult(
-      "query_expense",
-      "query",
-      "Neste m\u00eas sa\u00edram " + money(totals.expense) + ".",
-    );
+    return incomeQuery
+      ? directResult(
+          "query_income",
+          "query",
+          "Entraram " + money(totals.income) + " " + timeLabel + ".",
+        )
+      : directResult(
+          "query_expense",
+          "query",
+          "Você gastou " + money(totals.expense) + " " + timeLabel + ".",
+        );
   }
 
   return null;

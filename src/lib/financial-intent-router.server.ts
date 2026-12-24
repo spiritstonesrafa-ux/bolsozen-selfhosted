@@ -8,6 +8,7 @@ import { parseNaturalDate } from "@/lib/date-intent-parser.server";
 import {
   extractFinancialAmount,
   hasInvalidMoney,
+  mentionsForeignMoney,
   parseFinancialAmount,
   normalizeFinancialText,
 } from "@/lib/financial-value-parser.server";
@@ -89,6 +90,7 @@ import {
 } from "./financial-router-text.server";
 import {
   periodTotals,
+  queryPayment,
   isUnsupportedInstallmentConversion,
   formatQueryDate,
   routeQuery,
@@ -266,6 +268,12 @@ export async function routeFinancialIntent({
       "Não alterei nada. Se quiser corrigir um lançamento, informe qual e o valor correto.",
     );
   }
+  if (mentionsForeignMoney(text))
+    return directResult(
+      "query_error",
+      "ambiguous",
+      "Só registro valores em reais. Qual é o valor em R$?",
+    );
   if (hasInvalidMoney(text))
     return directResult(
       "query_error",
@@ -283,11 +291,12 @@ export async function routeFinancialIntent({
     (readQuestion || /\b(?:gastei|recebi|saldo|gastos|despesas|receitas)\b/.test(folded))
   ) {
     const days = Number(rolling[1]);
+    const payment = queryPayment(folded);
     if (
       days < 1 ||
       days > 3660 ||
       !/\b(gasto|gastos|despesas?|gastei|saiu|saldo|recebi|entrou|receitas?)\b/.test(folded) ||
-      /\b(cartao|credito|debito|dinheiro)\b/.test(folded)
+      payment === "ambiguous"
     )
       return directResult(
         "query_error",
@@ -295,20 +304,20 @@ export async function routeFinancialIntent({
         "Pode especificar o período e a categoria da consulta?",
       );
     const end = getLocalDateString();
-    const pix = /\bpix\b/.test(folded);
+
     const category = findFinancialCategoryInText(folded);
     try {
       const totals = await periodTotals(
         supabase,
         { start: shiftCivilDate(end, 1 - days), end },
-        pix ? "pix" : undefined,
+        payment?.method,
         category,
       );
       const label =
         " nos últimos " +
         days +
         " dias" +
-        (pix ? " via Pix" : "") +
+        (payment ? " " + payment.label : "") +
         (category ? " em " + category : "");
       if (/\bsaldo\b/.test(folded))
         return directResult(
@@ -483,7 +492,7 @@ export async function routeFinancialIntent({
     return directResult(
       "date_error",
       "ambiguous",
-      "Entendi o lançamento, mas não consegui identificar a data com segurança. Informe a data como 'ontem', 'dia 5' ou '05/08'.",
+      "Entendi o lançamento, mas não consegui identificar a data com segurança. Informe a data completa, por exemplo 05/08/2026.",
     );
   }
 

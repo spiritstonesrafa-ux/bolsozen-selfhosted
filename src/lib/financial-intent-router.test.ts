@@ -761,6 +761,14 @@ it("does not rewrite the historical cycle for a payment already selected", async
 
 describe("Integridade das escritas pelo chat", () => {
   it.each([
+    ["dia 5 de novembro", "2026-11-05"],
+    ["dia 5 do mês passado", "2026-11-05"],
+    ["dia 5 do mês que vem", "2027-01-05"],
+    ["dia 5 de novembro de 2025", "2025-11-05"],
+    ["em 5 de novembro de 2025", "2025-11-05"],
+    ["dia 29 de fevereiro de 2024", "2024-02-29"],
+    ["em 2026-12-01", "2026-12-01"],
+    ["dia 05/11/2025", "2025-11-05"],
     ["anteontem", "2026-12-22"],
     ["há 2 dias", "2026-12-22"],
     ["há três dias", "2026-12-21"],
@@ -782,6 +790,16 @@ describe("Integridade das escritas pelo chat", () => {
   });
 
   it.each([
+    ["Gastei 20 reais e cinquenta no Pix", 20.5],
+    ["Gastei R$ 20 e cinquenta e três centavos no Pix", 20.53],
+    ["Gastei 20 reais e cinco centavos no Pix", 20.05],
+    ["Gastei 20 reais e 50 centavos no Pix", 20.5],
+    ["Comprei 2 pães por 10 reais no Pix", 10],
+    ["Comprei 1 kg de carne por R$ 47,90 no Pix", 47.9],
+    ["Comprei 30 no Pix", 30],
+    ["Comprei 1 real no Pix", 1],
+    ["Comprei 2 livros por 50 reais no Pix", 50],
+    ["Comprei 2 cafés no Pix 18,50", 18.5],
     ["Recebi R$ 2k de salário", 2000],
     ["Gastei 2,5k no pix", 2500],
     ["Gastei 2 mil e cinquenta no Pix", 2050],
@@ -823,6 +841,19 @@ describe("Integridade das escritas pelo chat", () => {
     "Recebi R$ 1 23,45 de salário",
     "Recebi 2 mil e 500 reais",
     "Recebi 2 mil ou 3 mil de salário",
+    "Gastei 30 no Pix dia 31 de fevereiro",
+    "Gastei 30 no Pix dia 5 de nov",
+    "Comprei 2 cafés de 5 reais cada no Pix",
+    "Gastei 30 no Pix dia 29 de fevereiro de 2025",
+    "Gastei 30 no Pix em 2026-02-29",
+    "Gastei 30 no Pix em 05/11/25",
+    "Gastei 30 no Pix dia 5 de novembro ou 6 de dezembro",
+    "Gastei R$ 20 ou trinta no Pix",
+    "Gastei trinta ou 20 reais no Pix",
+    "Gastei 30 dólares no Pix",
+    "Gastei US$ 30 no Pix",
+    "Gastei €30 no Pix",
+    "Recebi 30 USD de salário",
     "Gastei R$ 30 ou 40 no Pix",
     "Gastei 30 no Pix e 20 reais em dinheiro",
     "Recebi R$ 1.200 de salário e 300 de bônus",
@@ -847,6 +878,26 @@ describe("Integridade das escritas pelo chat", () => {
       action: expect.stringMatching(/cancelled|ambiguous/),
     });
     expect(db.inserts).toHaveLength(0);
+    expect(db.updates()).toBe(0);
+  });
+  it.each([
+    "Comprei 2 cafés no Pix",
+    "Comprei 3 livros no Pix",
+    "Comprei hoje 2 livros no Pix",
+    "Comprei 2 cafés e 3 pães no Pix",
+    "Comprei 1 kg de carne no Pix",
+    "Comprei 1,5 litros de leite no Pix",
+    "Gastei no mercado 3 itens no Pix",
+  ])("pede o preço sem gravar uma quantidade em %s", async (text) => {
+    const db = mockSupabase();
+    const reply = await routeFinancialIntent({ text, supabase: db.supabase, userId: "u" });
+    expect(reply).toMatchObject({
+      handled: true,
+      skipLLM: true,
+      action: "clarification",
+      response: expect.stringMatching(/valor/),
+    });
+    expect(db.inserts).toEqual([]);
     expect(db.updates()).toBe(0);
   });
   it("distingue a negação da forma de pagamento", async () => {

@@ -5,6 +5,7 @@ export type FinancialQueryPeriod = {
   start: string;
   end: string;
   label: string;
+  payment?: string;
 };
 
 export type FinancialQueryRow = {
@@ -36,6 +37,7 @@ async function loadRows(
       .lte("occurred_at", period.end)
       .order("id")
       .limit(1000);
+    if (period.payment) query = query.eq("payment_method", period.payment);
     if (category) query = query.eq("category", category);
     return after ? query.gt("id", after) : query;
   });
