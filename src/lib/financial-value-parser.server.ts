@@ -179,7 +179,7 @@ function isQuantity(before: string, tail: string) {
   // "Comprei 3 livros" gives a count. "Comprei 30 no Pix" gives a price.
   return (
     /\b(?:comprei|compramos|adquiri|levei|pedi|paguei|pagamos)\b/iu.test(before) &&
-    !/\b(?:por|custou|gastei|deu|valor de|total de|vezes de|parcelas de|ou)\s*$/iu.test(before) &&
+    !/\b(?:custou|gastei|deu|valor de|total de|vezes de|parcelas de|ou)\s*$/iu.test(before) &&
     !/\d\s*x\s*(?:de\s*)?$/iu.test(before) &&
     /^\s+(?!(?:no|na|em|de|do|da|por|para|pra|via|com|pelo|pela|pix|hoje|ontem|anteontem|amanhã|e|ou|a|à|às|dia|h[aá]|foi|parcelad[oa])(?=\s|[.!?,]|$))\p{L}/iu.test(
       tail,
@@ -187,35 +187,44 @@ function isQuantity(before: string, tail: string) {
   );
 }
 
-export function extractFinancialAmounts(text: string): number[] {
-  if (hasInvalidMoney(text)) return [];
-  text = normalizeFinancialText(text);
-  // Keep bare amounts even when another value explicitly mentions reais.
+export type NumberRole = "money" | "date" | "quantity" | "installments" | "model" | "unknown";
+function classifyNumber(text: string, match: RegExpMatchArray): NumberRole {
+  const token = match[0],
+    at = match.index!,
+    tail = text.slice(at + token.length);
+  if (/^r\$/i.test(token) || match[3]) return "money";
+  if (
+    isPartOfDate(text, at, token.length) ||
+    isDayOfMonth(text, at) ||
+    /^\s+(?:de\s+(?:janeiro|fevereiro|março|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|do\s+m[eê]s)\b/iu.test(
+      tail,
+    ) ||
+    /\b(?:de\s+)?(?:janeiro|fevereiro|março|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+(?:de\s+)?$/i.test(
+      text.slice(0, at),
+    ) ||
+    /^\s*(?:dias?|semanas?|m[eê]s(?:es)?|anos?)\b/i.test(tail)
+  )
+    return "date";
+  if (isInstallmentCount(text, at, token.length)) return "installments";
+  if (isQuantity(text.slice(0, at), tail)) return "quantity";
+  if (/^\p{L}/u.test(tail)) return "unknown";
+  if (/\b(?:iphone|galaxy|windows|modelo)\s*$/i.test(text.slice(0, at))) return "model";
+  return "money";
+}
+export function analyzeFinancialNumbers(text: string) {
   const amounts: number[] = [];
-  for (const match of text.matchAll(MONEY_TOKEN)) {
-    const token = match[0],
-      at = match.index!;
-    const explicit = /^r\$/i.test(token) || !!match[3];
-    const tail = text.slice(at + token.length);
-    if (
-      !explicit &&
-      (isPartOfDate(text, at, token.length) ||
-        isDayOfMonth(text, at) ||
-        isQuantity(text.slice(0, at), tail) ||
-        /^\s+(?:de\s+(?:janeiro|fevereiro|março|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|do\s+m[eê]s)\b/iu.test(
-          tail,
-        ) ||
-        isInstallmentCount(text, at, token.length) ||
-        /^\p{L}/u.test(tail) ||
-        /^\s*dias?\b/i.test(tail) ||
-        /\b(?:de\s+)?(?:janeiro|fevereiro|março|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+(?:de\s+)?$/i.test(
-          text.slice(0, at),
-        ))
-    )
-      continue;
-    amounts.push(parseBrlAmount(match[1]!)!);
+  const roles: NumberRole[] = [];
+  if (hasInvalidMoney(text)) return { amounts, roles };
+  const normalized = normalizeFinancialText(text);
+  for (const match of normalized.matchAll(MONEY_TOKEN)) {
+    const role = classifyNumber(normalized, match);
+    roles.push(role);
+    if (role === "money") amounts.push(parseBrlAmount(match[1]!)!);
   }
-  return amounts;
+  return { amounts, roles };
+}
+export function extractFinancialAmounts(text: string): number[] {
+  return analyzeFinancialNumbers(text).amounts;
 }
 
 export function extractFinancialAmount(text: string): number | undefined {

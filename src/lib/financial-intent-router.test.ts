@@ -764,6 +764,11 @@ describe("Integridade das escritas pelo chat", () => {
     ["na segunda parcela do curso", "2026-12-24"],
     ["na quarta prestação ontem", "2026-12-23"],
     ["na quinta parcela na sexta-feira", "2026-12-18"],
+    ["há um mês", "2026-11-24"],
+    ["há 2 meses", "2026-10-24"],
+    ["há um ano", "2025-12-24"],
+    ["2 anos atrás", "2024-12-24"],
+    ["há uma semana", "2026-12-17"],
     ["dia 5 de novembro", "2026-11-05"],
     ["dia 5 do mês passado", "2026-11-05"],
     ["dia 5 do mês que vem", "2027-01-05"],
@@ -799,6 +804,8 @@ describe("Integridade das escritas pelo chat", () => {
     ["Gastei 20 reais e 50 centavos no Pix", 20.5],
     ["Comprei 2 pães por 10 reais no Pix", 10],
     ["Comprei 1 kg de carne por R$ 47,90 no Pix", 47.9],
+    ["Paguei por 2 cafés por 12 reais no Pix", 12],
+    ["Paguei por 2 cafés no Pix 18,50", 18.5],
     ["Paguei 2 cafés por 12 reais no Pix", 12],
     ["Paguei 30 no Pix", 30],
     ["Comprei 30 no Pix", 30],
@@ -846,6 +853,8 @@ describe("Integridade das escritas pelo chat", () => {
     "Recebi R$ 1 23,45 de salário",
     "Recebi 2 mil e 500 reais",
     "Recebi 2 mil ou 3 mil de salário",
+    "Gastei 30 no Pix há alguns meses",
+    "Gastei 30 no Pix há um mês ou ontem",
     "Gastei 30 no Pix dia 31 de fevereiro",
     "Gastei 30 no Pix dia 5 de nov",
     "Comprei 2 cafés de 5 reais cada no Pix",
@@ -886,6 +895,9 @@ describe("Integridade das escritas pelo chat", () => {
     expect(db.updates()).toBe(0);
   });
   it.each([
+    "Paguei por 2 cafés no Pix",
+    "Paguei por 3 livros em dinheiro",
+    "Paguei ontem por 2 cafés no Pix",
     "Paguei 2 cafés no Pix",
     "Paguei 3 livros em dinheiro",
     "Comprei 2 cafés no Pix",
@@ -908,9 +920,14 @@ describe("Integridade das escritas pelo chat", () => {
     expect(db.updates()).toBe(0);
   });
   it.each([
+    "Gastei 30 no Pix mês retrasado",
+    "Gastei 30 no Pix no ano passado",
     "Gastei 30 no Pix em novembro",
     "Gastei 20 no Pix semana passada",
     "Recebi 100 no mês passado",
+    "Paguei por 2 cafés no Pix",
+    "Paguei por 3 livros em dinheiro",
+    "Paguei ontem por 2 cafés no Pix",
     "Paguei 2 cafés no Pix",
   ])("pede os dados que faltam sem alterar o histórico em %s", async (text) => {
     const db = mockSupabase({ latestTransaction: editableLatestTransaction() });

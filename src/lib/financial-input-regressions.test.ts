@@ -2,7 +2,11 @@ import { it, expect, vi, afterEach } from "vitest";
 import { parseMoneyInput } from "./format";
 import { parseBrlAmount, validateSpecificPayment } from "./card-payment-ui";
 import { manualTransactionSchema } from "./manual-transaction";
-import { extractFinancialAmounts, parseFinancialAmount } from "./financial-value-parser.server";
+import {
+  analyzeFinancialNumbers,
+  extractFinancialAmounts,
+  parseFinancialAmount,
+} from "./financial-value-parser.server";
 import { parseNaturalDate } from "./date-intent-parser.server";
 import { makeFinancialChange, getMonthlyClose } from "./financial-analytics-engine.server";
 import { formatAnalyticsResponse } from "./financial-analytics-intent.server";
@@ -10,6 +14,26 @@ import { getBudgetProgress } from "./financial-budget-engine.server";
 import { routeBudgetIntent } from "./financial-budget-intent.server";
 
 afterEach(() => vi.useRealTimers());
+it("separa quantidade, valor e intervalo", () => {
+  expect(analyzeFinancialNumbers("Paguei por 2 cafés por 15 reais há 3 meses")).toEqual({
+    amounts: [15],
+    roles: ["quantity", "money", "date"],
+  });
+  expect(analyzeFinancialNumbers("Comprei iPhone 15 em 8x de 200")).toEqual({
+    amounts: [200],
+    roles: ["model", "installments", "money"],
+  });
+});
+it("não escolhe outro dia no fim do mês", () => {
+  expect(parseNaturalDate("há um mês", new Date("2026-03-31T12:00Z")).kind).toBe("ambiguous");
+  expect(parseNaturalDate("há um ano", new Date("2024-02-29T12:00Z")).kind).toBe("ambiguous");
+  expect(parseNaturalDate("mês retrasado", new Date("2026-01-02T12:00Z"))).toMatchObject({
+    period: { start: "2025-11-01", end: "2025-11-30" },
+  });
+  expect(parseNaturalDate("ano passado", new Date("2026-01-02T12:00Z"))).toMatchObject({
+    period: { start: "2025-01-01", end: "2025-12-31" },
+  });
+});
 it.each([
   ["1.234,56", 1234.56],
   ["R$ 1 234,56", 1234.56],

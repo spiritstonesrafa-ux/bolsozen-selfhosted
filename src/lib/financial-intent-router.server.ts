@@ -6,6 +6,7 @@ import type { AuthedClient } from "@/lib/finance.server";
 import { getLocalDateString, shiftCivilDate } from "@/lib/local-date";
 import { parseNaturalDate } from "@/lib/date-intent-parser.server";
 import {
+  analyzeFinancialNumbers,
   extractFinancialAmount,
   hasInvalidMoney,
   mentionsForeignMoney,
@@ -72,7 +73,6 @@ import {
   GOAL_EXISTING_PATTERN,
   parseInstallment,
   fold,
-  amounts,
   money,
   cleanRecurringDescription,
   cleanDescription,
@@ -620,12 +620,12 @@ export async function routeFinancialIntent({
       "ambiguous",
       "Pode esclarecer o período ou a categoria da consulta?",
     );
+  const { amounts: parsedAmounts, roles } = analyzeFinancialNumbers(normalized);
   const goalIntent =
     GOAL_CONTEXT_WORDS.test(folded) &&
     GOAL_ACTION_WORDS.test(folded) &&
     !GOAL_EXISTING_PATTERN.test(folded);
   if (goalIntent) {
-    const parsedAmounts = amounts(normalized);
     if (parsedAmounts.length > 1)
       return directResult(
         "create_goal",
@@ -674,7 +674,6 @@ export async function routeFinancialIntent({
     );
   }
 
-  const parsedAmounts = amounts(normalized);
   const installment = INSTALLMENT_PATTERN.exec(folded);
   const parsedInstallment = parseInstallment(normalized);
   const hasInstallmentIntent = !!installment || !!parsedInstallment;
@@ -802,7 +801,8 @@ export async function routeFinancialIntent({
   if (
     !parsedAmounts.length &&
     !strongExplicitEditSignal &&
-    /\bpaguei\s+\d/i.test(folded) &&
+    roles.some((role) => role === "quantity" || role === "unknown" || role === "model") &&
+    isDeterministicExpenseText(normalized) &&
     !hasInstallmentIntent
   ) {
     return directResult("create_expense", "clarification", "Qual foi o valor do gasto?");

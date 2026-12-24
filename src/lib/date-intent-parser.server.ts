@@ -150,8 +150,10 @@ export function parseNaturalDate(text: string, baseDate = civilDateAsDate()): Na
     };
   }
 
-  const dayOffsets: Record<string, number> = {
+  const intervalCounts: Record<string, number> = {
     um: 1,
+    uma: 1,
+    duas: 2,
     dois: 2,
     tres: 3,
     quatro: 4,
@@ -170,9 +172,12 @@ export function parseNaturalDate(text: string, baseDate = civilDateAsDate()): Na
     trinta: 30,
   };
   const intervals = [
-    ...folded.matchAll(/\b(?:(?:ha|faz)\s+(\w+)\s+dias?|(\w+)\s+dias?\s+atras)\b/g),
+    ...folded.matchAll(
+      /\b(?:(?:ha|faz)\s+(\w+)\s+(dias?|semanas?|mes(?:es)?|anos?)|(\w+)\s+(dias?|semanas?|mes(?:es)?|anos?)\s+atras)\b/g,
+    ),
   ];
   const ago = intervals[0];
+  const pastPeriod = /\b(mes retrasado|ano passado|ano retrasado)\b/.exec(folded);
   // Consume the complete date before considering a bare "dia 5" or a month.
   const numeric = /\b(?:dia\s+)?(\d{1,4})[/-](\d{1,2})(?:[/-](\d{1,4}))?\b/.exec(folded);
   const calendarDay =
@@ -185,7 +190,7 @@ export function parseNaturalDate(text: string, baseDate = civilDateAsDate()): Na
     /\b(?:anteontem|hoje|ontem|amanha|dia\s+\d{1,2}|\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?|domingo|segunda|terca|quarta|quinta|sexta|sabado)\b/g,
   );
   if (
-    (references?.length ?? 0) + intervals.length + Number(!!fullDate) > 1 ||
+    (references?.length ?? 0) + Number(!!pastPeriod) + intervals.length + Number(!!fullDate) > 1 ||
     (fullDate &&
       /\b(?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|mes passado|mes que vem)\b/.test(
         otherText,
@@ -202,16 +207,34 @@ export function parseNaturalDate(text: string, baseDate = civilDateAsDate()): Na
     };
   }
   if (ago) {
-    const word = ago[1] ?? ago[2]!;
-    const days = /^\d+$/.test(word) ? Number(word) : dayOffsets[word];
+    const word = ago[1] ?? ago[3]!;
+    const unit = ago[2] ?? ago[4]!;
+    const count = /^\d+$/.test(word) ? Number(word) : intervalCounts[word];
     const expression = originalExpression(text, ago.index, ago[0].length);
-    if (!days || !Number.isInteger(days) || days > 3660)
-      return { kind: "ambiguous", safe: false, expression, reason: "intervalo de dias inválido" };
-    const date = shiftCivilDate(civilBaseDate(baseDate), -days);
+    const calendar = /^(?:mes|ano)/.test(unit);
+    const factor = unit.startsWith("ano") ? 12 : unit.startsWith("semana") ? 7 : 1;
+    if (
+      !count ||
+      !Number.isInteger(count) ||
+      count * factor > (calendar ? 120 : 3660) ||
+      /\b(?:ou|e)\s+(?:ha\s+)?\w+\s+(?:dias?|semanas?|mes(?:es)?|anos?)\b/.test(folded)
+    )
+      return { kind: "ambiguous", safe: false, expression, reason: "intervalo impreciso" };
+    const base = civilBaseDate(baseDate);
+    const date = calendar
+      ? shiftCivilDateByMonths(base, -count * factor)
+      : shiftCivilDate(base, -count * factor);
+    if (calendar && date.slice(-2) !== base.slice(-2))
+      return {
+        kind: "ambiguous",
+        safe: false,
+        expression,
+        reason: "dia inexistente no período indicado",
+      };
     return pointResult(expression, date, "em " + date.split("-").reverse().join("/"));
   }
   if (
-    /\b(?:(?:ha|faz)\s+.{1,32}\s+(?:dias?|semanas?|meses?|anos?)|atras|alguns dias|dias desses)\b/.test(
+    /\b(?:(?:ha|faz)\s+.{1,32}\s+(?:dias?|semanas?|mes(?:es)?|anos?)|atras|alguns dias|dias desses|uns meses|outro mes|outro ano|(?:semestre|trimestre|bimestre|feriado) passado|ultima semana|ultimo mes|ultimo ano)\b/.test(
       folded,
     )
   )
@@ -221,6 +244,22 @@ export function parseNaturalDate(text: string, baseDate = civilDateAsDate()): Na
       expression: text,
       reason: "referência temporal imprecisa",
     };
+
+  if (pastPeriod) {
+    const expression = originalExpression(text, pastPeriod.index, pastPeriod[0].length);
+    const year = baseDate.getUTCFullYear() - (pastPeriod[1] === "ano passado" ? 1 : 2);
+    const range =
+      pastPeriod[1] === "mes retrasado"
+        ? monthPeriod(baseDate, -2)
+        : { start: year + "-01-01", end: year + "-12-31" };
+    return {
+      kind: "period",
+      safe: true,
+      expression,
+      period: { ...range, label: expression },
+      confirmation: "no período de " + expression,
+    };
+  }
   const relative = /\b(hoje|anteontem|ontem|amanha)\b/.exec(folded);
   if (relative) {
     const offset =
