@@ -200,6 +200,12 @@ export async function routeGoalIntent({
     return direct("query_goal_progress", "error", "Não consegui consultar essa meta agora.");
   const goal = resolution.goal;
   const amounts = extractFinancialAmounts(text);
+  if ((contribute || withdraw || editTarget) && amounts.length > 1)
+    return direct(
+      contribute ? "contribute_goal" : withdraw ? "withdraw_goal" : "edit_goal_target",
+      "ambiguous",
+      "Encontrei mais de um valor. Informe uma única quantia para a meta.",
+    );
 
   if (contribute || withdraw) {
     const amount = amounts[0];

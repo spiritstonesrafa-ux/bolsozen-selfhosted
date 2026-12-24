@@ -170,6 +170,7 @@ it("01 accepts the activation day in São Paulo", async () => {
     cash_balance_settings: [{ activated_at: "2026-12-16T02:59:59Z" }],
   });
   await call(createManualTransaction, context, {
+    operationId: uid,
     ...tx,
     occurred_at: "2026-12-15",
     payment_method: "pix",
@@ -246,14 +247,28 @@ it("05 counts every expense for analytics and budgets", async () => {
     context: { supabase },
   } = fixture({ transactions: many });
   expect(
-    (await getMonthlyFinancialSummary(supabase, { start: "2026-12-01", end: "2026-12-31" }))
-      .expenseTotal,
+    (
+      await getMonthlyFinancialSummary(
+        supabase,
+        { start: "2026-12-01", end: "2026-12-31" },
+        new Date("2026-12-31T12:00Z"),
+      )
+    ).expenseTotal,
   ).toBe(1201);
   expect(
-    await calculateBudgetSpent(supabase, uid, {
-      periodStart: "2026-12-01",
-      category: "Outros",
-    } as never),
+    await calculateBudgetSpent(
+      supabase,
+      uid,
+      {
+        periodStart: "2026-12-01",
+        category: "Outros",
+        id: "budget-1",
+        limitAmount: 2000,
+        createdAt: "2026-12-01",
+        updatedAt: "2026-12-01",
+      },
+      "2026-12-31",
+    ),
   ).toBe(1201);
 });
 it("06/08 chat and form use the same atomic operation with an idempotency key", async () => {

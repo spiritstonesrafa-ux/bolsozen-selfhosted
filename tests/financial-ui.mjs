@@ -11,6 +11,7 @@ const user = {
 };
 // Isolated fixture. Run with the placeholder Vite settings from CI.
 const writes = [];
+const manualAttempts = [];
 const turns = [];
 const payments = [];
 const deletes = [];
@@ -59,7 +60,13 @@ const auth = http
     if (dashboardFixture && path.endsWith("/transactions")) {
       const range = new URL(req.url, "http://localhost").searchParams.getAll("occurred_at");
       const start = range.find((s) => s.startsWith("gte."))?.slice(4);
-      if (start) value = [{ ...expense, occurred_at: start }];
+      const month = new Intl.DateTimeFormat("sv-SE", {
+        timeZone: "America/Sao_Paulo",
+        year: "numeric",
+        month: "2-digit",
+      }).format(new Date());
+      if (start)
+        value = [{ ...expense, amount: start.startsWith(month) ? 50 : 100, occurred_at: start }];
     }
     if (chatFixture && path.endsWith("/transactions")) {
       if (req.method === "GET")
@@ -110,7 +117,14 @@ const auth = http
       };
     }
     if (path.endsWith("/create_chat_transaction")) {
-      writes.push({ ...p.p_transaction, operation: p.p_operation });
+      if (p.p_operation.startsWith("manual:")) {
+        manualAttempts.push(p);
+        if (manualAttempts.length === 1) {
+          res.statusCode = 503;
+          res.setHeader("Content-Type", "application/json");
+          return res.end(JSON.stringify({ message: "response lost" }));
+        }
+      } else writes.push({ ...p.p_transaction, operation: p.p_operation });
       value = user.id;
     }
     if (path.endsWith("/transactions") && req.method === "POST") {
@@ -257,6 +271,28 @@ try {
   await page.getByText("Teste 199", { exact: true }).waitFor({ state: "hidden" });
   await page.getByText("Teste 200", { exact: true }).waitFor();
   console.log("PASS history total, paging and search");
+  await page.getByRole("button", { name: "Novo", exact: true }).click();
+  await page.getByPlaceholder("Ex: Mercado da semana").fill("Supermercado");
+  const amountInput = page.getByPlaceholder("45,00");
+  await amountInput.fill("12.34,56");
+  const saveManual = page.getByRole("button", { name: "Salvar", exact: true });
+  await saveManual.click();
+  await page
+    .getByText(/Use um valor positivo/)
+    .first()
+    .waitFor();
+  assert.equal(manualAttempts.length, 0);
+  await amountInput.fill("50,00");
+  await saveManual.click();
+  const retryManual = page.getByRole("button", { name: "Confirmar o mesmo lançamento" });
+  await retryManual.waitFor();
+  await page.reload();
+  await retryManual.click();
+  await page.getByText("Lançamento registrado.").first().waitFor();
+  assert.equal(manualAttempts.length, 2);
+  assert.equal(manualAttempts[0].p_transaction.amount, 50);
+  assert.deepEqual(manualAttempts[0], manualAttempts[1]);
+  console.log("PASS manual validation and retry after reload");
   await page.goto(origin + "/metas");
   await page.getByRole("button", { name: /50,00/ }).first().click();
   await page.getByRole("button", { name: "Confirmar o mesmo aporte" }).waitFor();
@@ -295,6 +331,11 @@ try {
   await page.goto(origin + "/dashboard");
   const comparison = page.getByRole("region", { name: "Comparação mensal" });
   await comparison.getByText(/até o dia/).waitFor();
+  await comparison.getByText(/Déficit caiu 50%/).waitFor();
+  await page.getByRole("button", { name: "Ocultar valores" }).click();
+  assert(!/50,00/.test(await comparison.innerText()));
+  await page.getByRole("button", { name: "Mostrar valores" }).click();
+  assert(/50,00/.test(await comparison.innerText()));
   await comparison.getByRole("button", { name: "Mês inteiro" }).click();
   await comparison.getByRole("heading", { name: /inteiro/ }).waitFor();
   await comparison.getByRole("button", { name: "Mesmo período" }).click();

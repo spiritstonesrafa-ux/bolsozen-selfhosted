@@ -133,6 +133,15 @@ function missingBudget(intent: BudgetIntent, category: string, label: string): B
   );
 }
 
+function forecast(progress: BudgetProgress) {
+  if (progress.scheduled <= 0) return "";
+  const end =
+    progress.projectedRemaining < 0
+      ? "Excesso previsto de " + money(-progress.projectedRemaining)
+      : "Disponível após agendamentos " + money(progress.projectedRemaining);
+  return " Despesas agendadas de " + money(progress.scheduled) + ". " + end + ".";
+}
+
 function progressResponse(progress: BudgetProgress, label: string): string {
   const { budget, spent, percentageUsed, remaining } = progress;
   if (remaining < 0) {
@@ -173,7 +182,7 @@ export async function routeBudgetIntent({
     const rows = await Promise.all(
       budgets.map(async (budget) => {
         const progress = await getBudgetProgress(supabase, userId, budget);
-        return `${budget.category} — ${money(progress.spent)} de ${money(budget.limitAmount)} — ${percentage(progress.percentageUsed)}`;
+        return `${budget.category} — ${money(progress.spent)} de ${money(budget.limitAmount)} — ${percentage(progress.percentageUsed)}${forecast(progress)}`;
       }),
     );
     return result(intent, "query", `Seus orçamentos ${label}:\n${rows.join("\n")}`);
@@ -201,13 +210,7 @@ export async function routeBudgetIntent({
   }
 
   if (intent === "query_exceeded_budgets" || intent === "query_attention_budgets") {
-    const budgets =
-      intent === "query_exceeded_budgets"
-        ? await listExceededBudgets(supabase, userId, period)
-        : (await listCategoryBudgets(supabase, userId, period)).map(async (budget) =>
-            getBudgetProgress(supabase, userId, budget),
-          ).length;
-    if (typeof budgets === "number") {
+    if (intent === "query_attention_budgets") {
       const all = await listCategoryBudgets(supabase, userId, period);
       const progress = await Promise.all(
         all.map((budget) => getBudgetProgress(supabase, userId, budget)),
@@ -223,6 +226,7 @@ export async function routeBudgetIntent({
           )
         : result(intent, "query", `Você não está perto de estourar nenhum orçamento ${label}.`);
     }
+    const budgets = await listExceededBudgets(supabase, userId, period);
     return budgets.length
       ? result(
           intent,
@@ -269,11 +273,12 @@ export async function routeBudgetIntent({
     return result(
       intent,
       "query",
-      progress.remaining < 0
+      (progress.remaining < 0
         ? `Você excedeu o orçamento de ${category} em ${money(Math.abs(progress.remaining))} ${label}.`
-        : `Você ainda pode gastar ${money(progress.remaining)} dentro do orçamento de ${category} ${label}.`,
+        : `Restam ${money(progress.remaining)} no orçamento de ${category} ${label} antes dos agendamentos.`) +
+        forecast(progress),
       budget.id,
     );
   }
-  return result(intent, "query", progressResponse(progress, label), budget.id);
+  return result(intent, "query", progressResponse(progress, label) + forecast(progress), budget.id);
 }

@@ -818,6 +818,8 @@ function CategoryBudgets({
       category: string;
       limitAmount: number;
       spent: number;
+      scheduled: number;
+      projectedRemaining: number;
       remaining: number;
       percentageUsed: number;
       status: "normal" | "attention" | "exceeded";
@@ -897,7 +899,7 @@ function CategoryBudgets({
                     </span>
                   ) : (
                     <span className="text-right text-muted-foreground">
-                      {formatMoney(Math.max(0, budget.remaining))} disponíveis
+                      {formatMoney(Math.max(0, budget.remaining))} disponíveis hoje
                     </span>
                   )}
                 </div>
@@ -906,6 +908,19 @@ function CategoryBudgets({
                   className="mt-2 h-3"
                   aria-label={`Uso do orçamento de ${budget.category}`}
                 />
+                {budget.scheduled > 0 && (
+                  <div className="mt-3 rounded-xl bg-muted/60 p-3 text-sm">
+                    <p>Despesas agendadas · {formatMoney(budget.scheduled)}</p>
+                    <p>Total previsto · {formatMoney(budget.spent + budget.scheduled)}</p>
+                    {budget.projectedRemaining < 0 ? (
+                      <p className="font-semibold text-destructive">
+                        Excesso previsto de {formatMoney(-budget.projectedRemaining)}
+                      </p>
+                    ) : (
+                      <p>Disponível após agendamentos · {formatMoney(budget.projectedRemaining)}</p>
+                    )}
+                  </div>
+                )}
               </article>
             );
           })}

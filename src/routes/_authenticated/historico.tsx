@@ -2,7 +2,8 @@ import { getLocalDateString } from "@/lib/local-date";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useState } from "react";
+import { manualTransactionSchema, type ManualTransaction } from "@/lib/manual-transaction";
+import { useEffect, useState, useRef } from "react";
 import { Pencil, Plus, Search, Trash2, TrendingUp, Wallet, X } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
@@ -92,6 +93,29 @@ function History() {
   const [newDate, setNewDate] = useState(() => getLocalDateString());
   const [newPaymentMethod, setNewPaymentMethod] = useState<"" | "pix" | "cash" | "debit_card">("");
 
+  const { user } = Route.useRouteContext();
+  const storageKey = "bolsozen:pending-manual:" + user.id;
+  const [pending, setPending] = useState<ManualTransaction | null>(null);
+  const sending = useRef(false);
+  useEffect(() => {
+    try {
+      const stored = manualTransactionSchema.safeParse(
+        JSON.parse(sessionStorage.getItem(storageKey) ?? "null"),
+      );
+      setPending(stored.success ? stored.data : null);
+    } catch {
+      setPending(null);
+    }
+  }, [storageKey]);
+  function remember(input: ManualTransaction | null) {
+    setPending(input);
+    try {
+      if (input) sessionStorage.setItem(storageKey, JSON.stringify(input));
+      else sessionStorage.removeItem(storageKey);
+    } catch {
+      /* Storage can be disabled. Keep the operation in memory. */
+    }
+  }
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{
     id: string;
@@ -155,23 +179,12 @@ function History() {
   });
 
   const createMutation = useMutation({
-    mutationFn: () => {
-      const amount = parseMoneyInput(newAmount);
-      if (!Number.isFinite(amount) || amount <= 0) {
-        throw new Error("Informe um valor maior que zero.");
-      }
-      return createTx({
-        data: {
-          kind: newKind,
-          description: newDescription.trim(),
-          amount,
-          category: newCategory,
-          occurred_at: newDate,
-          payment_method: newKind === "expense" && newPaymentMethod ? newPaymentMethod : null,
-        },
-      });
+    mutationFn: (data: ManualTransaction) => createTx({ data }),
+    onSettled: () => {
+      sending.current = false;
     },
     onSuccess: () => {
+      remember(null);
       setCreateOpen(false);
       setNewDescription("");
       setNewAmount("");
@@ -182,13 +195,36 @@ function History() {
       invalidateAll();
     },
     onError: (error) => {
+      setCreateOpen(false);
+      invalidateAll();
       toast.error(
         error instanceof Error && error.message
           ? error.message
-          : "Confira os campos do lançamento.",
+          : "Não consegui confirmar o lançamento.",
       );
     },
   });
+  function submitManual(retry?: ManualTransaction) {
+    if (sending.current || (pending && !retry)) return;
+    const input = manualTransactionSchema.safeParse(
+      retry ?? {
+        operationId: crypto.randomUUID(),
+        kind: newKind,
+        description: newDescription,
+        amount: parseMoneyInput(newAmount),
+        category: newCategory,
+        occurred_at: newDate,
+        payment_method: newKind === "expense" && newPaymentMethod ? newPaymentMethod : null,
+      },
+    );
+    if (!input.success) {
+      toast.error("Confira os campos. Use um valor positivo como 1.234,56.");
+      return;
+    }
+    sending.current = true;
+    remember(input.data);
+    createMutation.mutate(input.data);
+  }
 
   const updateMutation = useMutation({
     mutationFn: () => {
@@ -248,6 +284,7 @@ function History() {
       action={
         <Button
           type="button"
+          disabled={!!pending || createMutation.isPending}
           onClick={() => {
             setNewDate(getLocalDateString());
             setCreateOpen(true);
@@ -259,6 +296,33 @@ function History() {
         </Button>
       }
     >
+      {pending && !createMutation.isPending && (
+        <section role="alert" className="zen-card mb-4 space-y-3 p-4 text-sm">
+          <p className="font-semibold">Lançamento sem confirmação</p>
+          <p className="break-words">
+            {pending.description} · {formatMoney(pending.amount)} ·{" "}
+            {pending.occurred_at.split("-").reverse().join("/")}
+          </p>
+          <p>Confira o Histórico. Repetir usa o mesmo código e evita duplicar o lançamento.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => submitManual(pending)}>
+              Confirmar o mesmo lançamento
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                remember(null);
+                setNewDescription("");
+                setNewAmount("");
+                invalidateAll();
+              }}
+            >
+              Já conferi, encerrar tentativa
+            </Button>
+          </div>
+        </section>
+      )}
       <div className="relative">
         <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <Input
@@ -526,7 +590,7 @@ function History() {
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              createMutation.mutate();
+              submitManual();
             }}
             className="space-y-3"
           >

@@ -1,3 +1,4 @@
+import { manualTransactionSchema, manualAmountSchema } from "./manual-transaction";
 import { restoreFinancialBackup } from "./backup.server";
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -6,11 +7,7 @@ import { z } from "zod";
 import { latestChatMessages } from "@/lib/chat-history";
 import { createTransaction } from "./transaction-create.server";
 import { applyTransactionPatch } from "./transaction-edit.server";
-import {
-  financialCategorySchema,
-  normalizeFinancialDate,
-  positiveAmountSchema,
-} from "./financial-validation";
+import { financialCategorySchema, normalizeFinancialDate } from "./financial-validation";
 import { ChatRateLimiter } from "./chat-hardening.server";
 
 const backupRateLimiter = new ChatRateLimiter(5, 60_000);
@@ -94,27 +91,12 @@ export const listFinancialHistory = createServerFn({ method: "GET" })
     return { ...(page as HistoryPage), revision: before };
   });
 
-const manualAmountSchema = positiveAmountSchema.refine(
-  (value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6,
-  { message: "Informe no máximo duas casas decimais." },
-);
-
 export const createManualTransaction = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .validator((input: unknown) =>
-    z
-      .object({
-        kind: z.enum(["income", "expense"]),
-        description: z.string().trim().min(1).max(120),
-        amount: manualAmountSchema,
-        category: financialCategorySchema,
-        occurred_at: z.string().refine((v) => normalizeFinancialDate(v) === v, "Data inválida."),
-        payment_method: z.enum(["pix", "cash", "debit_card"]).nullable().optional(),
-      })
-      .parse(input),
-  )
+  .validator((input: unknown) => manualTransactionSchema.parse(input))
   .handler(async ({ data, context }) => {
     const result = await createTransaction(context.supabase, context.userId, {
+      operationId: "manual:" + data.operationId,
       kind: data.kind,
       amount: data.amount,
       description: data.description,

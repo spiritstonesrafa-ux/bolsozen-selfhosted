@@ -8,6 +8,7 @@ import { parseNaturalDate } from "@/lib/date-intent-parser.server";
 import {
   extractFinancialAmount,
   hasInvalidMoney,
+  parseFinancialAmount,
   normalizeFinancialText,
 } from "@/lib/financial-value-parser.server";
 import {
@@ -342,7 +343,7 @@ export async function routeFinancialIntent({
   // query, or generic fallback routers can reinterpret words like
   // "assinatura" and a monthly amount.
   if (isRecurringCreateSignal(folded) && !INCOME_WORDS.test(folded)) {
-    const hasAmount = extractFinancialAmount(normalized) !== null;
+    const hasAmount = extractFinancialAmount(normalized) !== undefined;
     const hasDay = RECURRING_DAY_PATTERN.test(folded);
     if (!hasAmount || !hasDay) {
       return directResult(
@@ -616,6 +617,12 @@ export async function routeFinancialIntent({
     !GOAL_EXISTING_PATTERN.test(folded);
   if (goalIntent) {
     const parsedAmounts = amounts(normalized);
+    if (parsedAmounts.length > 1)
+      return directResult(
+        "create_goal",
+        "ambiguous",
+        "Qual é o valor da meta? Informe apenas uma quantia.",
+      );
     if (parsedAmounts.length !== 1) return { handled: false, skipLLM: false };
     const amount = validAmount(parsedAmounts[0]!);
     const title = goalTitle(normalized);
@@ -983,8 +990,7 @@ export async function routeFinancialIntent({
   if (installment || parsedInstallment) {
     const total = parsedInstallment?.total ?? Number(installment?.[1]);
     const amount =
-      parsedInstallment?.amount ??
-      validAmount(Number(installment?.[2]!.replace(/\./g, "").replace(",", ".")));
+      parsedInstallment?.amount ?? validAmount(parseFinancialAmount(installment?.[2] ?? ""));
     const totalAmount = parsedInstallment?.totalAmount ?? amount! * total;
     if (total < 2 || !amount) {
       return { handled: false, skipLLM: false };

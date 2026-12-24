@@ -25,6 +25,8 @@ export type CategoryBudget = {
 export type BudgetProgress = {
   budget: CategoryBudget;
   spent: number;
+  scheduled: number;
+  projectedRemaining: number;
   remaining: number;
   percentageUsed: number;
   status: BudgetStatus;
@@ -95,7 +97,11 @@ export function normalizeBudgetPeriod(value: string | Date): string {
   return firstOfMonth(value);
 }
 
-export function calculateBudgetProgress(budget: CategoryBudget, spent: number): BudgetProgress {
+export function calculateBudgetProgress(
+  budget: CategoryBudget,
+  spent: number,
+  scheduled = 0,
+): BudgetProgress {
   if (!Number.isFinite(spent) || spent < 0) throw new Error("Consumo inválido.");
   if (!Number.isFinite(budget.limitAmount) || budget.limitAmount <= 0)
     throw new Error("Limite inválido.");
@@ -103,7 +109,9 @@ export function calculateBudgetProgress(budget: CategoryBudget, spent: number): 
   return {
     budget,
     spent,
-    remaining: budget.limitAmount - spent,
+    scheduled,
+    remaining: Math.round((budget.limitAmount - spent) * 100) / 100,
+    projectedRemaining: Math.round((budget.limitAmount - spent - scheduled) * 100) / 100,
     percentageUsed,
     status: percentageUsed >= 100 ? "exceeded" : percentageUsed >= 80 ? "attention" : "normal",
   };
@@ -204,15 +212,32 @@ export function budgetPeriodEnd(periodStart: string): string {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-01`;
 }
 
-export async function calculateBudgetSpent(
+type BudgetExpense = { amount: number | string; occurred_at: string };
+export function progressFromExpenses(
+  budget: CategoryBudget,
+  rows: BudgetExpense[],
+  today = getLocalDateString(),
+) {
+  let spent = 0,
+    scheduled = 0;
+  for (const row of rows) {
+    const cents = Math.round(Number(row.amount) * 100);
+    if (row.occurred_at > today) scheduled += cents;
+    else spent += cents;
+  }
+  return calculateBudgetProgress(budget, spent / 100, scheduled / 100);
+}
+
+export async function getBudgetProgress(
   supabase: AuthedClient,
   userId: string,
   budget: CategoryBudget,
-): Promise<number> {
+  today = getLocalDateString(),
+) {
   const rows = await readAllById((after) => {
     const query = supabase
       .from("transactions")
-      .select("id, amount", { count: "exact" })
+      .select("id, amount, occurred_at", { count: "exact" })
       .eq("user_id", userId)
       .eq("kind", "expense")
       .eq("category", budget.category)
@@ -222,15 +247,15 @@ export async function calculateBudgetSpent(
       .limit(1000);
     return after ? query.gt("id", after) : query;
   });
-  return rows.reduce((sum, row) => sum + Math.round(Number(row.amount) * 100), 0) / 100;
+  return progressFromExpenses(budget, rows, today);
 }
-
-export async function getBudgetProgress(
+export async function calculateBudgetSpent(
   supabase: AuthedClient,
   userId: string,
   budget: CategoryBudget,
+  today = getLocalDateString(),
 ) {
-  return calculateBudgetProgress(budget, await calculateBudgetSpent(supabase, userId, budget));
+  return (await getBudgetProgress(supabase, userId, budget, today)).spent;
 }
 
 export async function getMostCommittedBudget(

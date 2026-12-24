@@ -146,9 +146,75 @@ export function parseNaturalDate(text: string, baseDate = civilDateAsDate()): Na
     };
   }
 
-  const relative = /\b(hoje|ontem|amanha)\b/.exec(folded);
+  const dayOffsets: Record<string, number> = {
+    um: 1,
+    dois: 2,
+    tres: 3,
+    quatro: 4,
+    cinco: 5,
+    seis: 6,
+    sete: 7,
+    oito: 8,
+    nove: 9,
+    dez: 10,
+    onze: 11,
+    doze: 12,
+    treze: 13,
+    quatorze: 14,
+    quinze: 15,
+    vinte: 20,
+    trinta: 30,
+  };
+  const intervals = [
+    ...folded.matchAll(/\b(?:(?:ha|faz)\s+(\w+)\s+dias?|(\w+)\s+dias?\s+atras)\b/g),
+  ];
+  const ago = intervals[0];
+  const references = folded.match(
+    /\b(?:anteontem|hoje|ontem|amanha|dia\s+\d{1,2}|\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?|domingo|segunda|terca|quarta|quinta|sexta|sabado)\b/g,
+  );
+  if (
+    (references?.length ?? 0) + intervals.length > 1 ||
+    /\b(?:depois de amanha|antes de ontem|(?:ha|faz)\s+\w+\s+(?:ou|a)\s+\w+\s+dias?|(?:proxim[ao]|retrasad[ao])\s+(?:segunda|terca|quarta|quinta|sexta|sabado|domingo)|(?:segunda|terca|quarta|quinta|sexta|sabado|domingo)(?:-feira)?\s+(?:que vem|retrasad[ao])|daqui a|dias? destes|semana retrasada)\b/.test(
+      folded,
+    )
+  ) {
+    return {
+      kind: "ambiguous",
+      safe: false,
+      expression: text,
+      reason: "datas conflitantes ou imprecisas",
+    };
+  }
+  if (ago) {
+    const word = ago[1] ?? ago[2]!;
+    const days = /^\d+$/.test(word) ? Number(word) : dayOffsets[word];
+    const expression = originalExpression(text, ago.index, ago[0].length);
+    if (!days || days > 3660)
+      return { kind: "ambiguous", safe: false, expression, reason: "intervalo de dias inválido" };
+    const date = shiftCivilDate(civilBaseDate(baseDate), -days);
+    return pointResult(expression, date, "em " + date.split("-").reverse().join("/"));
+  }
+  if (
+    /\b(?:(?:ha|faz)\s+.{1,32}\s+(?:dias?|semanas?|meses?|anos?)|atras|alguns dias|dias desses)\b/.test(
+      folded,
+    )
+  )
+    return {
+      kind: "ambiguous",
+      safe: false,
+      expression: text,
+      reason: "referência temporal imprecisa",
+    };
+  const relative = /\b(hoje|anteontem|ontem|amanha)\b/.exec(folded);
   if (relative) {
-    const offset = relative[1] === "ontem" ? -1 : relative[1] === "amanha" ? 1 : 0;
+    const offset =
+      relative[1] === "anteontem"
+        ? -2
+        : relative[1] === "ontem"
+          ? -1
+          : relative[1] === "amanha"
+            ? 1
+            : 0;
     const expression = originalExpression(text, relative.index, relative[0].length);
     const label = relative[1] === "amanha" ? "amanhã" : relative[1];
     return pointResult(
@@ -183,13 +249,13 @@ export function parseNaturalDate(text: string, baseDate = civilDateAsDate()): Na
   }
 
   const weekday =
-    /\b(domingo|segunda(?:-feira)?|terca(?:-feira)?|quarta(?:-feira)?|quinta(?:-feira)?|sexta(?:-feira)?|sabado)\b/.exec(
+    /\b(domingo|segunda(?:-feira)?|terca(?:-feira)?|quarta(?:-feira)?|quinta(?:-feira)?|sexta(?:-feira)?|sabado)(?:\s+(passad[ao]))?\b/.exec(
       folded,
     );
   if (weekday) {
     const target = WEEKDAYS[weekday[1]!]!;
     const distance = (civilDayOfWeek(civilBaseDate(baseDate)) - target + 7) % 7;
-    const date = shiftCivilDate(civilBaseDate(baseDate), -distance);
+    const date = shiftCivilDate(civilBaseDate(baseDate), -(distance || (weekday[2] ? 7 : 0)));
     const expression = originalExpression(text, weekday.index, weekday[0].length);
     return pointResult(expression, date, `com data de ${expression}`);
   }

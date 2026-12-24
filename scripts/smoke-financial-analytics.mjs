@@ -92,6 +92,7 @@ const budgetProgress = [
 const health = budgetHealthFromProgress(budgetProgress);
 assert.deepEqual(health, {
   totalBudgets: 3,
+  projectedOverruns: 0,
   normalCount: 1,
   attentionCount: 1,
   exceededCount: 1,

@@ -201,6 +201,21 @@ function comparisonLine(close: MonthlyClose, intent: FinancialAnalyticsIntent): 
 
 function changeText(metric: MonthlyClose["comparison"]["income"]): string {
   if (metric.absoluteChange === 0) return "sem alteração";
+  if (metric.previous * metric.current < 0)
+    return (
+      (metric.current > 0 ? "saída do déficit" : "entrada em déficit") +
+      " com diferença de " +
+      money(Math.abs(metric.absoluteChange))
+    );
+  if (metric.previous < 0 && metric.percentageChange !== null)
+    return (
+      (metric.absoluteChange > 0 ? "redução" : "aumento") +
+      " do déficit em " +
+      money(Math.abs(metric.absoluteChange)) +
+      " (" +
+      percent(Math.abs(metric.percentageChange)) +
+      ")"
+    );
   return metric.percentageChange === null
     ? `diferença de ${money(Math.abs(metric.absoluteChange))}, sem percentual calculável porque o mês anterior não tinha valor registrado`
     : `${metric.absoluteChange >= 0 ? "aumento" : "redução"} de ${money(Math.abs(metric.absoluteChange))} (${percent(Math.abs(metric.percentageChange))})`;

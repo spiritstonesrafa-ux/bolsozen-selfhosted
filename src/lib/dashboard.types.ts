@@ -38,6 +38,7 @@ export type DashboardMonthlyViewModel = {
     percentage: number;
   }>;
   budgetHealth: {
+    projectedOverruns: number;
     total: number;
     normal: number;
     attention: number;

@@ -13,6 +13,8 @@ export type BudgetViewModel = {
   category: string;
   limitAmount: number;
   spent: number;
+  scheduled: number;
+  projectedRemaining: number;
   remaining: number;
   percentageUsed: number;
   status: BudgetStatus;

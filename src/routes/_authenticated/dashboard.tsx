@@ -205,7 +205,7 @@ function Dashboard() {
             {data.isPartial && <TodaySummary today={data.today} money={money} />}
             <MonthlySummary summary={data.summary} isPartial={data.isPartial} money={money} />
             <ProjectionSummary projection={data.projection} money={money} />
-            <MonthlyComparison key={activeMonth} data={data} />
+            <MonthlyComparison key={activeMonth} data={data} money={money} />
             <TopCategories categories={data.topCategories} money={money} />
             {data.recurring.count > 0 ? (
               <RecurringSummary recurring={data.recurring} money={money} />
@@ -736,7 +736,13 @@ function MonthlySummary({
     </section>
   );
 }
-function MonthlyComparison({ data }: { data: DashboardMonthlyViewModel }) {
+function MonthlyComparison({
+  data,
+  money,
+}: {
+  data: DashboardMonthlyViewModel;
+  money: (value: number) => string;
+}) {
   const [full, setFull] = useState(false);
   const comparison = full ? data.fullComparison : data.comparison;
   return (
@@ -755,14 +761,22 @@ function MonthlyComparison({ data }: { data: DashboardMonthlyViewModel }) {
         )}
       </div>
       <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
-        <ChangeItem label="Receitas" change={comparison.income} />
-        <ChangeItem label="Despesas" change={comparison.expenses} />
-        <ChangeItem label="Saldo" change={comparison.balance} />
+        <ChangeItem money={money} label="Receitas" change={comparison.income} />
+        <ChangeItem money={money} label="Despesas" change={comparison.expenses} />
+        <ChangeItem money={money} label="Saldo" change={comparison.balance} />
       </div>
     </section>
   );
 }
-function ChangeItem({ label, change }: { label: string; change: DashboardChangeViewModel }) {
+function ChangeItem({
+  label,
+  change,
+  money,
+}: {
+  label: string;
+  change: DashboardChangeViewModel;
+  money: (value: number) => string;
+}) {
   const icon =
     change.direction === "increase" ? (
       <ArrowUpRight className="h-4 w-4" />
@@ -771,10 +785,19 @@ function ChangeItem({ label, change }: { label: string; change: DashboardChangeV
     ) : (
       <Minus className="h-4 w-4" />
     );
-  const value =
-    change.percentageChange === null
-      ? "Sem base no mês anterior"
-      : `${change.percentageChange >= 0 ? "+" : ""}${formatPercent(change.percentageChange)}`;
+  const crossing = change.current * change.previous < 0;
+  const value = crossing
+    ? change.current > 0
+      ? "Saiu do déficit"
+      : "Entrou em déficit"
+    : change.percentageChange === null
+      ? change.current === 0
+        ? "Sem alteração"
+        : "Sem base no mês anterior"
+      : change.previous < 0 && change.absoluteChange !== 0
+        ? (change.absoluteChange > 0 ? "Déficit caiu " : "Déficit subiu ") +
+          formatPercent(Math.abs(change.percentageChange))
+        : (change.percentageChange > 0 ? "+" : "") + formatPercent(change.percentageChange);
   return (
     <div className="rounded-2xl bg-muted/60 p-3">
       <p className="text-xs font-semibold text-muted-foreground">{label}</p>
@@ -782,6 +805,12 @@ function ChangeItem({ label, change }: { label: string; change: DashboardChangeV
         {icon}
         {value}
       </p>
+      {change.absoluteChange !== 0 && (
+        <p className="mt-1 text-sm tabular-nums">
+          {change.absoluteChange > 0 ? "+" : "−"}
+          {money(Math.abs(change.absoluteChange))}
+        </p>
+      )}
     </div>
   );
 }
@@ -854,6 +883,11 @@ function BudgetSummary({
           <SummaryCount label="Atenção" value={budgetHealth.attention} attention />
           <SummaryCount label="Excedidos" value={budgetHealth.exceeded} exceeded />
         </div>
+      )}
+      {budgetHealth.projectedOverruns > 0 && (
+        <p className="mt-3 text-sm font-semibold text-destructive">
+          Orçamentos com excesso previsto ao incluir agendamentos · {budgetHealth.projectedOverruns}
+        </p>
       )}
     </section>
   );

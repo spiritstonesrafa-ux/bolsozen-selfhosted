@@ -8,7 +8,7 @@ import {
   shiftCivilDateByMonths,
 } from "@/lib/local-date";
 import {
-  calculateBudgetProgress,
+  progressFromExpenses,
   listCategoryBudgets,
   mostCommittedProgress,
   type BudgetProgress,
@@ -73,6 +73,7 @@ export type BudgetHealth = {
   normalCount: number;
   attentionCount: number;
   exceededCount: number;
+  projectedOverruns: number;
   mostCommittedBudget: BudgetProgress | null;
 };
 
@@ -110,7 +111,11 @@ export function financialResultFor(balance: number): FinancialResult {
 }
 
 export function percentageChange(current: number, previous: number): number | null {
-  return previous === 0 ? null : ((current - previous) / previous) * 100;
+  // A change of sign has no useful percentage baseline. For a deficit,
+  // measure improvement against its magnitude so the direction stays consistent.
+  return previous === 0 || current * previous < 0
+    ? null
+    : ((current - previous) / Math.abs(previous)) * 100;
 }
 
 export function changeDirection(current: number, previous: number): ChangeDirection {
@@ -123,7 +128,7 @@ export function makeFinancialChange(current: number, previous: number): Financia
   return {
     current,
     previous,
-    absoluteChange: current - previous,
+    absoluteChange: Math.round((current - previous) * 100) / 100,
     percentageChange: percentageChange(current, previous),
     direction: changeDirection(current, previous),
   };
@@ -193,6 +198,7 @@ export function largestExpenseFromRows(rows: AnalyticsTransaction[]): LargestExp
 export function budgetHealthFromProgress(progress: BudgetProgress[]): BudgetHealth {
   return {
     totalBudgets: progress.length,
+    projectedOverruns: progress.filter((p) => p.remaining >= 0 && p.projectedRemaining < 0).length,
     normalCount: progress.filter((item) => item.status === "normal").length,
     attentionCount: progress.filter((item) => item.status === "attention").length,
     exceededCount: progress.filter((item) => item.status === "exceeded").length,
@@ -275,7 +281,7 @@ export async function getMonthlyActivity(
   const recordedCharges = all.flatMap((row) =>
     row.commitment_id ? [row.commitment_id + "/" + row.occurred_at] : [],
   );
-  return { rows, summary: calculateFinancialSummary(rows), scheduled, recordedCharges };
+  return { rows, all, summary: calculateFinancialSummary(rows), scheduled, recordedCharges };
 }
 
 export async function getMonthlyFinancialSummary(
@@ -332,21 +338,20 @@ export async function getMonthlyBudgetHealth(
   userId: string,
   period: AnalyticsPeriod,
   rows?: AnalyticsTransaction[],
+  now = new Date(),
 ): Promise<BudgetHealth> {
   const budgets = await listCategoryBudgets(supabase, userId, period.start);
-  const transactions = rows ?? (await getMonthlyActivity(supabase, period)).rows;
-  const spentByCategory = new Map<string, number>();
-  for (const row of transactions) {
-    if (row.kind === "expense")
-      spentByCategory.set(
-        row.category,
-        Math.round(((spentByCategory.get(row.category) ?? 0) + Number(row.amount)) * 100) / 100,
-      );
+  const transactions = rows ?? (await loadTransactions(supabase, period));
+  const byCategory = new Map<string, AnalyticsTransaction[]>();
+  for (const tx of transactions) {
+    if (tx.kind !== "expense") continue;
+    const group = byCategory.get(tx.category) ?? [];
+    group.push(tx);
+    byCategory.set(tx.category, group);
   }
+  const today = getLocalDateString(now);
   return budgetHealthFromProgress(
-    budgets.map((budget) =>
-      calculateBudgetProgress(budget, spentByCategory.get(budget.category) ?? 0),
-    ),
+    budgets.map((b) => progressFromExpenses(b, byCategory.get(b.category) ?? [], today)),
   );
 }
 
@@ -362,7 +367,7 @@ export async function getMonthlyClose(
   const [current, prior, budgets, commitments] = await Promise.all([
     currentPeriod,
     loadTransactions(supabase, previous),
-    currentPeriod.then(({ rows }) => getMonthlyBudgetHealth(supabase, userId, period, rows)),
+    currentPeriod.then(({ all }) => getMonthlyBudgetHealth(supabase, userId, period, all, now)),
     options.commitments ?? listCommitments(supabase),
   ]);
   const recurring = recurringSummaryFromRows(commitments);

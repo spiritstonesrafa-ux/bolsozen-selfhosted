@@ -1,3 +1,4 @@
+import { parseBrlAmount } from "./brl";
 export const CATEGORIES = [
   "Mercado",
   "Transporte",
@@ -13,12 +14,7 @@ export const CATEGORIES = [
 ] as const;
 
 export function parseMoneyInput(value: string): number {
-  const cleaned = value.trim().replace(/^r\$\s*/i, "");
-  if (!cleaned || !/^\d[\d.,]*$/.test(cleaned)) return Number.NaN;
-  const normalized = cleaned.includes(",")
-    ? cleaned.replace(/\./g, "").replace(",", ".")
-    : cleaned.replace(/\.(?=\d{3}(?:\D|$))/g, "");
-  return /^\d+(?:\.\d+)?$/.test(normalized) ? Number(normalized) : Number.NaN;
+  return parseBrlAmount(value) ?? Number.NaN;
 }
 
 export function formatMoney(value: number): string {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   categoryFor,
   cleanInstallmentDescription,
@@ -761,6 +761,31 @@ it("does not rewrite the historical cycle for a payment already selected", async
 
 describe("Integridade das escritas pelo chat", () => {
   it.each([
+    ["anteontem", "2026-12-22"],
+    ["há 2 dias", "2026-12-22"],
+    ["há três dias", "2026-12-21"],
+    ["segunda passada", "2026-12-21"],
+  ])("envia a data correta em %s", async (expression, date) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-24T12:00:00Z"));
+      const db = mockSupabase();
+      await routeFinancialIntent({
+        text: "Gastei R$ 40 no Pix " + expression,
+        supabase: db.supabase,
+        userId: "u",
+      });
+      expect(db.inserts).toEqual([expect.objectContaining({ amount: 40, occurred_at: date })]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["Recebi R$ 2k de salário", 2000],
+    ["Gastei 2,5k no pix", 2500],
+    ["Gastei 2 mil e cinquenta no Pix", 2050],
+    ["Gastei 2 mil e cinquenta e três reais no Pix", 2053],
     ["Recebi 2 mil reais de salário", 2000],
     ["Recebi R$ 2 mil de salário", 2000],
     ["Recebi 1,5 mil reais de salário", 1500],
@@ -798,6 +823,15 @@ describe("Integridade das escritas pelo chat", () => {
     "Recebi R$ 1 23,45 de salário",
     "Recebi 2 mil e 500 reais",
     "Recebi 2 mil ou 3 mil de salário",
+    "Gastei R$ 30 ou 40 no Pix",
+    "Gastei 30 no Pix e 20 reais em dinheiro",
+    "Recebi R$ 1.200 de salário e 300 de bônus",
+    "Gastei R$ 12.34,56 no Pix",
+    "Gastei R$ 30 no Pix há alguns dias",
+    "Gastei R$ 30 no Pix anteontem ou ontem",
+    "Gastei R$ 30 no Pix há 2 dias ou 3 dias atrás",
+    "Gastei R$ -30 no Pix",
+    "Gastei R$ 30 no Pix há 2 ou 3 dias",
     "Recebi 2 mil e quinhentos reais",
     "Gastei R$ 1. 234,56 no Pix",
     "Gastei R$ 12,543 no Pix",

@@ -373,6 +373,19 @@ grant usage on schema auth to authenticated, anon, service_role; create schema e
       }
     },
   );
+  await check("Manual form retries keep one row even after losing the response", async () => {
+    const op = "manual:" + randomUUID();
+    const input = { ...chatTx, description: "Compra manual", amount: 50 };
+    const first = await createChat(c, op, input);
+    const retries = await Promise.all([createChat(c, op, input), createChat(d, op, input)]);
+    assert.deepEqual(retries, [first, first]);
+    assert.equal(
+      (await one("select count(*)::int n from transactions where description='Compra manual'")).n,
+      1,
+    );
+    await assert.rejects(createChat(d, op, { ...input, amount: 55 }), /outros dados/);
+    assert.notEqual(await createChat(c, "manual:" + randomUUID(), input), first);
+  });
   await check("Chat: stale deletion cannot remove a changed transaction", async () => {
     const id = await createChat(c, "chat:C");
     const before = await one("select row_version from transactions where id=$1", [id]);
