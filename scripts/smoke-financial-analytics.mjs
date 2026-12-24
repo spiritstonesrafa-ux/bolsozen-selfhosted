@@ -98,17 +98,13 @@ assert.deepEqual(health, {
   mostCommittedBudget: budgetProgress[2],
 });
 
-assert.equal(
-  averageDailyExpense(1200, { start: "2026-08-01", end: "2026-08-31" }, new Date(2026, 7, 12)),
-  100,
-);
-assert.equal(
-  averageDailyExpense(3100, { start: "2026-07-01", end: "2026-07-31" }, new Date(2026, 7, 12)),
-  100,
-);
-assert.equal(
-  averageDailyExpense(0, { start: "2026-09-01", end: "2026-09-30" }, new Date(2026, 7, 12)),
-  null,
-);
+// São Paulo midnight is 03:00 UTC, regardless of the runner's local time zone.
+const august = { start: "2026-08-01", end: "2026-08-31" };
+const midnight = new Date("2026-08-12T00:00:00-03:00");
+const beforeMidnight = new Date(midnight.getTime() - 1);
+assert.equal(averageDailyExpense(1100, august, beforeMidnight), 100);
+assert.equal(averageDailyExpense(1200, august, midnight), 100);
+assert.equal(averageDailyExpense(3100, { start: "2026-07-01", end: "2026-07-31" }, midnight), 100);
+assert.equal(averageDailyExpense(0, { start: "2026-09-01", end: "2026-09-30" }, midnight), null);
 
-console.log("Financial analytics smoke: OK (12 grupos)");
+console.log("Financial analytics smoke: OK");
