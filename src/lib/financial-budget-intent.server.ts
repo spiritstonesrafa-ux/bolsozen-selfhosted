@@ -144,6 +144,8 @@ function forecast(progress: BudgetProgress) {
 
 function progressResponse(progress: BudgetProgress, label: string): string {
   const { budget, spent, percentageUsed, remaining } = progress;
+  if (remaining === 0)
+    return `Você atingiu o limite de ${money(budget.limitAmount)} para ${budget.category} ${label}.`;
   if (remaining < 0) {
     return `Você excedeu o orçamento de ${budget.category} em ${money(Math.abs(remaining))} ${label}.`;
   }
@@ -273,9 +275,11 @@ export async function routeBudgetIntent({
     return result(
       intent,
       "query",
-      (progress.remaining < 0
-        ? `Você excedeu o orçamento de ${category} em ${money(Math.abs(progress.remaining))} ${label}.`
-        : `Restam ${money(progress.remaining)} no orçamento de ${category} ${label} antes dos agendamentos.`) +
+      (progress.remaining === 0
+        ? progressResponse(progress, label)
+        : progress.remaining < 0
+          ? `Você excedeu o orçamento de ${category} em ${money(Math.abs(progress.remaining))} ${label}.`
+          : `Restam ${money(progress.remaining)} no orçamento de ${category} ${label} antes dos agendamentos.`) +
         forecast(progress),
       budget.id,
     );

@@ -881,9 +881,10 @@ function BudgetSummary({
       {budgetHealth.total === 0 ? (
         <p className="mt-4 text-sm text-muted-foreground">Nenhum orçamento definido neste mês.</p>
       ) : (
-        <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+        <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
           <SummaryCount label="Dentro" value={budgetHealth.normal} />
           <SummaryCount label="Atenção" value={budgetHealth.attention} attention />
+          <SummaryCount label="No limite" value={budgetHealth.reached} attention />
           <SummaryCount label="Excedidos" value={budgetHealth.exceeded} exceeded />
         </div>
       )}

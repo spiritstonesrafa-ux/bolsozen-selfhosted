@@ -79,8 +79,14 @@ function formatCardDate(value: string): string {
   );
 }
 
-function statusLabel(status: "normal" | "attention" | "exceeded"): string {
-  return status === "exceeded" ? "Excedido" : status === "attention" ? "Atenção" : "Normal";
+function statusLabel(status: "normal" | "attention" | "reached" | "exceeded"): string {
+  return status === "reached"
+    ? "Limite atingido"
+    : status === "exceeded"
+      ? "Excedido"
+      : status === "attention"
+        ? "Atenção"
+        : "Normal";
 }
 
 function parseMoney(value: string): number {
@@ -822,9 +828,9 @@ function CategoryBudgets({
       projectedRemaining: number;
       remaining: number;
       percentageUsed: number;
-      status: "normal" | "attention" | "exceeded";
+      status: "normal" | "attention" | "reached" | "exceeded";
     }>;
-    summary: { total: number; attention: number; exceeded: number };
+    summary: { total: number; attention: number; reached: number; exceeded: number };
   };
 }) {
   return (
@@ -839,9 +845,10 @@ function CategoryBudgets({
             <h2 className="text-lg font-semibold capitalize">{monthLabel(data.periodStart)}</h2>
           </div>
         </div>
-        <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+        <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
           <SummaryItem label="Orçamentos" value={data.summary.total} />
           <SummaryItem label="Atenção" value={data.summary.attention} tone="attention" />
+          <SummaryItem label="No limite" value={data.summary.reached} tone="attention" />
           <SummaryItem label="Excedidos" value={data.summary.exceeded} tone="exceeded" />
         </div>
       </section>
@@ -881,7 +888,7 @@ function CategoryBudgets({
                       "shrink-0 rounded-full px-2.5 py-1 text-xs font-bold",
                       budget.status === "exceeded"
                         ? "bg-destructive/10 text-destructive"
-                        : budget.status === "attention"
+                        : budget.status === "attention" || budget.status === "reached"
                           ? "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
                           : "bg-primary/10 text-primary",
                     )}

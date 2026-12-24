@@ -153,7 +153,8 @@ export function hasInvalidMoney(text: string): boolean {
     ) ||
     /\d\s*(?:mil|k|milh(?:ão|ao|ões|oes))\s+e\s+\p{L}+/iu.test(text) ||
     /\d.*\bcentavos?\b/iu.test(text) ||
-    (/\bcomprei\b/i.test(text) && /\d.*\bcada\b(?!\s+(?:m[eê]s|semana|dia)\b)/iu.test(text))
+    (/\b(?:comprei|paguei|pagamos)\b/i.test(text) &&
+      /\d.*\bcada\b(?!\s+(?:m[eê]s|semana|dia)\b)/iu.test(text))
   )
     return true;
   if (/\d[.,]\s*[.,]\d|\d[.,]\s+\d|\d\s+[.,]\d|(?:^|\s|r\$)[−-]\s*\d|r\$\s*[.,]\d/iu.test(text))
@@ -177,10 +178,8 @@ function isQuantity(before: string, tail: string) {
     return true;
   // "Comprei 3 livros" gives a count. "Comprei 30 no Pix" gives a price.
   return (
-    /\b(?:comprei|compramos|adquiri|levei|pedi)\b/iu.test(before) &&
-    !/\b(?:por|custou|paguei|gastei|deu|valor de|total de|vezes de|parcelas de|ou)\s*$/iu.test(
-      before,
-    ) &&
+    /\b(?:comprei|compramos|adquiri|levei|pedi|paguei|pagamos)\b/iu.test(before) &&
+    !/\b(?:por|custou|gastei|deu|valor de|total de|vezes de|parcelas de|ou)\s*$/iu.test(before) &&
     !/\d\s*x\s*(?:de\s*)?$/iu.test(before) &&
     /^\s+(?!(?:no|na|em|de|do|da|por|para|pra|via|com|pelo|pela|pix|hoje|ontem|anteontem|amanhã|e|ou|a|à|às|dia|h[aá]|foi|parcelad[oa])(?=\s|[.!?,]|$))\p{L}/iu.test(
       tail,

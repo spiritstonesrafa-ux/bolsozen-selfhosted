@@ -148,6 +148,22 @@ it("painel, orçamentos e Zen separam gastos e agendamentos com os mesmos limite
     userId: "u",
   });
   expect(reply?.response).toMatch(/50,00.*60,00.*Excesso previsto de.*10,00/);
+  budget.limit_amount = 50;
+  expect((await getMonthlyClose(db, "u", period, { commitments: [] })).budgets).toMatchObject({
+    reachedCount: 1,
+    exceededCount: 0,
+    projectedOverruns: 1,
+  });
+  expect(
+    (
+      await routeBudgetIntent({
+        text: "Quanto ainda posso gastar com mercado?",
+        supabase: db,
+        userId: "u",
+      })
+    )?.response,
+  ).toMatch(/atingiu o limite.*50,00.*Excesso previsto de.*60,00/);
+  budget.limit_amount = 100;
   vi.setSystemTime(new Date("2026-12-25T03:00Z"));
   expect((await getMonthlyClose(db, "u", period, { commitments: [] })).budgets).toMatchObject({
     normalCount: 0,

@@ -24,7 +24,7 @@ export type BudgetViewModel = {
 export type BudgetsPageData = {
   periodStart: string;
   budgets: BudgetViewModel[];
-  summary: { total: number; attention: number; exceeded: number };
+  summary: { total: number; attention: number; reached: number; exceeded: number };
 };
 
 export const getBudgetsPageData = createServerFn({ method: "GET" })
@@ -49,6 +49,7 @@ export const getBudgetsPageData = createServerFn({ method: "GET" })
       summary: {
         total: viewModels.length,
         attention: viewModels.filter((budget) => budget.status === "attention").length,
+        reached: viewModels.filter((budget) => budget.status === "reached").length,
         exceeded: viewModels.filter((budget) => budget.status === "exceeded").length,
       },
     };

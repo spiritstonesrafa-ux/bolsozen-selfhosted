@@ -761,6 +761,9 @@ it("does not rewrite the historical cycle for a payment already selected", async
 
 describe("Integridade das escritas pelo chat", () => {
   it.each([
+    ["na segunda parcela do curso", "2026-12-24"],
+    ["na quarta prestação ontem", "2026-12-23"],
+    ["na quinta parcela na sexta-feira", "2026-12-18"],
     ["dia 5 de novembro", "2026-11-05"],
     ["dia 5 do mês passado", "2026-11-05"],
     ["dia 5 do mês que vem", "2027-01-05"],
@@ -796,6 +799,8 @@ describe("Integridade das escritas pelo chat", () => {
     ["Gastei 20 reais e 50 centavos no Pix", 20.5],
     ["Comprei 2 pães por 10 reais no Pix", 10],
     ["Comprei 1 kg de carne por R$ 47,90 no Pix", 47.9],
+    ["Paguei 2 cafés por 12 reais no Pix", 12],
+    ["Paguei 30 no Pix", 30],
     ["Comprei 30 no Pix", 30],
     ["Comprei 1 real no Pix", 1],
     ["Comprei 2 livros por 50 reais no Pix", 50],
@@ -881,6 +886,8 @@ describe("Integridade das escritas pelo chat", () => {
     expect(db.updates()).toBe(0);
   });
   it.each([
+    "Paguei 2 cafés no Pix",
+    "Paguei 3 livros em dinheiro",
     "Comprei 2 cafés no Pix",
     "Comprei 3 livros no Pix",
     "Comprei hoje 2 livros no Pix",
@@ -896,6 +903,22 @@ describe("Integridade das escritas pelo chat", () => {
       skipLLM: true,
       action: "clarification",
       response: expect.stringMatching(/valor/),
+    });
+    expect(db.inserts).toEqual([]);
+    expect(db.updates()).toBe(0);
+  });
+  it.each([
+    "Gastei 30 no Pix em novembro",
+    "Gastei 20 no Pix semana passada",
+    "Recebi 100 no mês passado",
+    "Paguei 2 cafés no Pix",
+  ])("pede os dados que faltam sem alterar o histórico em %s", async (text) => {
+    const db = mockSupabase({ latestTransaction: editableLatestTransaction() });
+    expect(await routeFinancialIntent({ text, supabase: db.supabase, userId: "u" })).toMatchObject({
+      handled: true,
+      skipLLM: true,
+      action: "clarification",
+      response: expect.stringMatching(text.startsWith("Paguei") ? /valor/ : /dia/),
     });
     expect(db.inserts).toEqual([]);
     expect(db.updates()).toBe(0);

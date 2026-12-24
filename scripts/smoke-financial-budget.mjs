@@ -69,7 +69,9 @@ assert.equal(
   calculateBudgetProgress(budget("Alimenta\u00e7\u00e3o", 600), 599).status,
   "attention",
 );
-assert.equal(calculateBudgetProgress(budget("Alimenta\u00e7\u00e3o", 600), 600).status, "exceeded");
+assert.equal(calculateBudgetProgress(budget("Mercado", 600), 599.99).status, "attention");
+assert.equal(calculateBudgetProgress(budget("Mercado", 600), 600.01).status, "exceeded");
+assert.equal(calculateBudgetProgress(budget("Alimenta\u00e7\u00e3o", 600), 600).status, "reached");
 assert.equal(calculateBudgetProgress(budget("Alimenta\u00e7\u00e3o", 600), 660).remaining, -60);
 assert.ok(
   Math.abs(

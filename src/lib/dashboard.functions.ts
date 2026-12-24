@@ -124,6 +124,7 @@ export const getDashboardAnalyticsData = createServerFn({ method: "GET" })
         projectedOverruns: close.budgets.projectedOverruns,
         normal: close.budgets.normalCount,
         attention: close.budgets.attentionCount,
+        reached: close.budgets.reachedCount,
         exceeded: close.budgets.exceededCount,
       },
       recurring: {

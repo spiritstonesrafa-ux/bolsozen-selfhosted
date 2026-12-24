@@ -228,7 +228,7 @@ export function formatAnalyticsResponse(
     const top = close.expenses.topCategories[0];
     const details = top ? ` Maior categoria: ${top.category} — ${money(top.amount)}.` : "";
     const budgets = close.budgets.totalBudgets
-      ? ` Orçamentos: ${close.budgets.normalCount} normais, ${close.budgets.attentionCount} em atenção e ${close.budgets.exceededCount} excedidos.`
+      ? ` Orçamentos: ${close.budgets.normalCount} normais, ${close.budgets.attentionCount} em atenção, ${close.budgets.reachedCount} no limite e ${close.budgets.exceededCount} excedidos.`
       : "";
     const recurring = close.recurring.activeRecurringCount
       ? ` Recorrências ativas: ${close.recurring.activeRecurringCount}, equivalente mensal de ${money(close.recurring.monthlyRecurringEquivalent)}.`

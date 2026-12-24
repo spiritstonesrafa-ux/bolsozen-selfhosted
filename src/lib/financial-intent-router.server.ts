@@ -702,6 +702,14 @@ export async function routeFinancialIntent({
   )
     return { handled: false, skipLLM: false };
 
+  if (dateIntent.kind === "period" && !isRecurringCreateSignal(folded)) {
+    return directResult(
+      "date_error",
+      "clarification",
+      "Em qual dia ocorreu a movimentação? Reenvie o lançamento com a data exata, por exemplo 05/11/2026.",
+    );
+  }
+
   if (parsedAmounts.some((value) => validAmount(value) === null)) {
     console.warn("[FIN_ROUTER] validation_error reason=invalid_amount");
     return { handled: false, skipLLM: false };
@@ -789,6 +797,15 @@ export async function routeFinancialIntent({
         { commitmentId: target.id, ...(materialized ? { id: materialized.id } : {}) },
       );
     }
+  }
+
+  if (
+    !parsedAmounts.length &&
+    !strongExplicitEditSignal &&
+    /\bpaguei\s+\d/i.test(folded) &&
+    !hasInstallmentIntent
+  ) {
+    return directResult("create_expense", "clarification", "Qual foi o valor do gasto?");
   }
 
   if (!completeNewExpense && (explicitEditSignal || (paymentEdit && !hasInstallmentIntent))) {

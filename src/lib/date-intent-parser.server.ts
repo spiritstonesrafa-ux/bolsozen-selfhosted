@@ -135,7 +135,11 @@ function pointResult(
 }
 
 export function parseNaturalDate(text: string, baseDate = civilDateAsDate()): NaturalDateResult {
-  const folded = fold(text);
+  // Preserve offsets for originalExpression when an ordinal precedes a real date.
+  const folded = fold(text).replace(
+    /\b(?:segunda|terca|quarta|quinta|sexta)(?=\s+(?:parcela|prestacao|mensalidade|vez|compra|cobranca)\b)/g,
+    (word) => " ".repeat(word.length),
+  );
   const ambiguous = /\b(comeco|fim|outro dia|semana retrasada)\b/.exec(folded);
   if (ambiguous) {
     return {

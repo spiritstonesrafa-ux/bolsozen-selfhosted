@@ -42,6 +42,7 @@ export type DashboardMonthlyViewModel = {
     total: number;
     normal: number;
     attention: number;
+    reached: number;
     exceeded: number;
   };
   recurring: {

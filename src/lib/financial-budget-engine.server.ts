@@ -11,7 +11,7 @@ export const EXPENSE_BUDGET_CATEGORIES = FINANCIAL_CATEGORIES.filter(
   (category) => category !== "Salário",
 );
 
-export type BudgetStatus = "normal" | "attention" | "exceeded";
+export type BudgetStatus = "normal" | "attention" | "reached" | "exceeded";
 
 export type CategoryBudget = {
   id: string;
@@ -105,7 +105,9 @@ export function calculateBudgetProgress(
   if (!Number.isFinite(spent) || spent < 0) throw new Error("Consumo inválido.");
   if (!Number.isFinite(budget.limitAmount) || budget.limitAmount <= 0)
     throw new Error("Limite inválido.");
-  const percentageUsed = (spent / budget.limitAmount) * 100;
+  const used = Math.round(spent * 100);
+  const limit = Math.round(budget.limitAmount * 100);
+  const percentageUsed = (used / limit) * 100;
   return {
     budget,
     spent,
@@ -113,7 +115,14 @@ export function calculateBudgetProgress(
     remaining: Math.round((budget.limitAmount - spent) * 100) / 100,
     projectedRemaining: Math.round((budget.limitAmount - spent - scheduled) * 100) / 100,
     percentageUsed,
-    status: percentageUsed >= 100 ? "exceeded" : percentageUsed >= 80 ? "attention" : "normal",
+    status:
+      used > limit
+        ? "exceeded"
+        : used === limit
+          ? "reached"
+          : percentageUsed >= 80
+            ? "attention"
+            : "normal",
   };
 }
 
@@ -279,5 +288,5 @@ export async function listExceededBudgets(
   const progress = await Promise.all(
     budgets.map((budget) => getBudgetProgress(supabase, userId, budget)),
   );
-  return progress.filter((item) => item.percentageUsed >= 100);
+  return progress.filter((item) => item.status === "exceeded");
 }

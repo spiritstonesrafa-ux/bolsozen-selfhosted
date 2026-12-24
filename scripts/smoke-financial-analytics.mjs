@@ -95,6 +95,7 @@ assert.deepEqual(health, {
   projectedOverruns: 0,
   normalCount: 1,
   attentionCount: 1,
+  reachedCount: 0,
   exceededCount: 1,
   mostCommittedBudget: budgetProgress[2],
 });

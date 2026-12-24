@@ -72,6 +72,7 @@ export type BudgetHealth = {
   totalBudgets: number;
   normalCount: number;
   attentionCount: number;
+  reachedCount: number;
   exceededCount: number;
   projectedOverruns: number;
   mostCommittedBudget: BudgetProgress | null;
@@ -201,6 +202,7 @@ export function budgetHealthFromProgress(progress: BudgetProgress[]): BudgetHeal
     projectedOverruns: progress.filter((p) => p.remaining >= 0 && p.projectedRemaining < 0).length,
     normalCount: progress.filter((item) => item.status === "normal").length,
     attentionCount: progress.filter((item) => item.status === "attention").length,
+    reachedCount: progress.filter((item) => item.status === "reached").length,
     exceededCount: progress.filter((item) => item.status === "exceeded").length,
     mostCommittedBudget: mostCommittedProgress(progress),
   };
